@@ -1,0 +1,196 @@
+// Data types shared by the UI. Rust fills models of these.
+
+export enum UserStatus { online, busy, away, stealth }
+
+// What the right-hand area shows: the open chat, or a page that replaces it (no popups).
+export enum Pane { chat, settings, new-group-chat, invite }
+
+// One entry in the left list: a person or a group.
+export struct ChatRow {
+    name: string,
+    initial: string,     // letter or emoji shown when there is no picture (Rust computes it)
+    tint: color,         // avatar background when there is no picture (Rust picks from a palette)
+    avatar: image,       // empty image = none
+    detail: string,      // e.g. "Online", or "4 members"
+    status: UserStatus,  // ignored for groups
+    is-group-chat: bool,
+    unread: int,
+}
+
+export struct ChatMessage {
+    sender: string,
+    initial: string,
+    tint: color,
+    avatar: image,
+    text: string,
+    time: string,        // already formatted, e.g. "14:05"
+    outgoing: bool,
+    // System line ("A connected to the group chat"): only `text` is used, shown centered and grey.
+    is-system: bool,
+    // Day rule (is-day): a horizontal line with the date in `text`. Nothing else is used.
+    is-day: bool,
+    // Stacked under the previous message of the same sender: no avatar, name or time.
+    stacked: bool,
+    // A horizontal rule inside a message (from `--`, `==`, `__` lines) instead of its text.
+    is-rule: bool,
+    // Ticks on our own messages and file cards: `delivery` is the first tick (sent), `delivery2` the second
+    // (received). Each: 0 not drawn, 1 grey tick, 2 red cross, 3 yellow question mark.
+    delivery: int,
+    delivery2: int,
+    // File transfer card instead of text (is-file); Rust fills these from transfers.rs.
+    is-file: bool,
+    file-name: string,
+    file-size: string,    // e.g. "3.2 MB"
+    file-percent: int,    // 0..=100 while running, -1 = no progress bar
+    file-status: string,
+    file-failed: bool,    // failed or declined: status shown in red
+    file-offer: bool,     // incoming offer waiting for our answer: show Accept / Decline
+    file-cancel: bool,    // running (or our unanswered offer): show Cancel
+    file-id: string,      // transfer id (the card's buttons act on it)
+    file-done: bool,      // finished and the file is known: Open / Show in folder
+    file-details: string, // group chat file sent to many: one line per person, shown when the card is clicked
+    file-preview: image,  // the preview picture of a received file (up to 100 px, natural size); empty = none
+    // Links in `text` (`links.rs`): what is shown and what the OS opens, two lists of the same length.
+    link-texts: [string],
+    link-targets: [string],
+}
+
+// State of the message-box editor: text, cursor and selection anchor as byte offsets (grapheme boundaries).
+export struct EditState {
+    text: string,
+    cursor: int,
+    anchor: int,
+}
+
+// Caret and selection boxes of the multi-line message box, in logical pixels inside the text bitmap.
+export struct CaretRect {
+    x: length,
+    y: length,
+    height: length,
+}
+
+export struct SelRect {
+    x: length,
+    y: length,
+    width: length,
+    height: length,
+}
+
+// Rust draws a message with emoji to one bitmap (physical pixels; empty image = not ready). Arguments:
+// text, width, font size, colour, scale. Slint calls it from a binding, so a new width or scale re-renders.
+export global EmojiBridge {
+    in-out property <float> scale: 1;
+
+    // ---- message box (`emoji/line.rs`, `emoji/input.rs`); the line callbacks take text, font size, scale ----
+    pure callback line-image(string, length, color, float) -> image;   // physical pixels, show at image size / scale
+    pure callback line-width(string, length, float) -> length;
+    pure callback line-height(string, length, float) -> length;
+    pure callback caret-x(string, int, length, float) -> length;       // text, byte offset, font size, scale
+    pure callback offset-at(string, length, length, float) -> int;     // text, x, font size, scale -> nearest grapheme boundary
+    pure callback scroll-to-caret(length, length, length, length) -> length;   // scroll, caret x, view width, content width
+    // op: insert (arg = the text), backspace, delete, word-backspace, word-delete, left, right, word-left, word-right, home, end, select-all,
+    // copy, cut, paste (the text clipboard; copy leaves the state as it is).
+    // arg "shift" makes the move extend the selection.
+    callback edit(EditState, string, string) -> EditState;
+
+    // ---- multi-line message box (`emoji/layout.rs`, `emoji/multiline.rs`); `wrap` is the width lines wrap at (0 = never) ----
+    pure callback text-image(string, length, length, color, float) -> image;       // text, wrap, font size, colour, scale
+    pure callback text-width(string, length, length, float) -> length;             // text, wrap, font size, scale
+    pure callback text-height(string, length, length, float) -> length;
+    pure callback caret-rect(string, int, length, length, float) -> CaretRect;     // text, byte offset, wrap, font size, scale
+    pure callback selection-rects(string, int, int, length, length, float) -> [SelRect];   // text, byte a, byte b, wrap, font size, scale
+    pure callback hit-offset(string, length, length, length, length, float) -> int;       // text, x, y, wrap, font size, scale
+    pure callback move-vertical(string, int, int, length, length, length, float) -> int;  // text, byte, dir (-1 up, 1 down), goal x, wrap, font size, scale
+    pure callback line-start(string, int, length, length, float) -> int;           // Home: text, byte, wrap, font size, scale
+    pure callback line-end(string, int, length, length, float) -> int;             // End
+}
+
+// One line of the sidebar list: either a category header or a chat row (Rust builds the flat list,
+// see core::listing; members of collapsed categories are simply left out).
+export struct ListEntry {
+    is-header: bool,
+    key: string,         // category key (headers)
+    header: string,      // category title (headers)
+    collapsed: bool,
+    count: int,          // members in the category (headers)
+    row: ChatRow,        // chat data (when !is-header)
+}
+
+// One row of the new-group-chat page: kind 0 = "Everyone", 1 = a role, 2 = a peer.
+// state: 0 unchecked, 1 partial, 2 checked. A locked peer is already a member (shown checked, disabled).
+export struct PickerRow {
+    kind: int,
+    name: string,
+    initial: string,
+    tint: color,
+    avatar: image,
+    state: int,
+    locked: bool,
+}
+
+
+// One tile of the call grid (a participant, us included): their video when `has-frame`, else the avatar.
+export struct CallTile {
+    name: string,
+    initial: string,
+    tint: color,
+    avatar: image,
+    frame: image,
+    has-frame: bool,
+}
+
+// One cell of the emoji picker (a tab or a grid cell). `image` is the rendered emoji (empty until Rust
+// renders it); `text` is the emoji itself, appended to the message when picked.
+export struct EmojiCell {
+    image: image,
+    text: string,
+}
+
+// One bitmap of selectable chat text (`chat_text/`), placed inside its row.
+export struct DrawnText {
+    img: image,
+    x: length,
+    y: length,
+    w: length,
+    h: length,
+    gutter: bool,   // the time of a stacked row: shown while the row is highlighted
+    link: int,      // index into the row's `link-targets`, -1 = not a link
+}
+
+// A highlight of selected text, inside its row.
+export struct MarkRect { x: length, y: length, w: length, h: length }
+
+// One selectable block for the pointer layer, in content coordinates.
+export struct HitArea { x: length, y: length, w: length, h: length, row: int, link: int }
+
+// Where a chat row goes; `body-x` / `body-y` place the file card or rule inside it.
+export struct RowPlace {
+    y: length,
+    height: length,
+    body-x: length,
+    body-y: length,
+    blocks: [DrawnText],
+    marks: [MarkRect],
+}
+
+export struct ChatPlaces {
+    height: length,
+    rows: [RowPlace],
+}
+
+// Rust lays out the chat log (`chat_text/bridge.rs`).
+export global ChatLayout {
+    in-out property <int> revision;   // Rust bumps it when rows or card heights change
+    pure callback layout(int, length, float, bool) -> ChatPlaces;   // revision, width, scale, touch
+    callback card-height(string, length);   // transfer id, measured height of its file card
+
+    // ---- selection ----
+    in property <[HitArea]> areas;
+    in property <bool> finger;   // a finger drag scrolls, so there is no pointer layer (Android)
+    callback press(length, length, bool);   // content x, y; true = Shift: extend the selection
+    callback drag(length, length);
+    callback select-all();
+    callback copy();
+    pure callback printable(string) -> bool;
+    pure callback selected() -> bool;      // something is selected
+}

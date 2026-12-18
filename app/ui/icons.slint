@@ -1,0 +1,64 @@
+// Internal graphics decoded from the embedded lossless WebP files in `app/src/assets.rs` (Slint cannot
+// load WebP from `@image-url`). Use `Icons.name` where an `@image-url(...)` icon was.
+export global Icons {
+    in property <image> app;   // window icon
+
+    // Mic/speaker/camera toggles (`toggle.rs`). Arguments: the setting `off`, call active, settings open,
+    // test running.
+    pure callback toggle-state(bool, bool, bool, bool) -> int;   // 0 on, 1 off, 2 disabled
+    pure callback toggle-next(bool, bool, bool, bool) -> bool;   // `off` after a click (unchanged when disabled)
+
+    // Display sizes of the drawn icons (set from `assets.rs`, so the bitmaps are drawn at the same size):
+    // small = sidebar toggles and settings, large = chat buttons.
+    in property <length> size-small: 22px;
+    in property <length> size-large: 28px;
+    in property <length> size-file: 50px;   // the file icon of a file card
+
+    // Drawn from the system emoji font by `assets::install_emoji` (empty until then / without a font).
+    // Toggles: light blue while on, faded grey with a red slash while off, faded grey while disabled.
+    in property <image> mic-on;
+    in property <image> mic-off;
+    in property <image> mic-disabled;
+    in property <image> speaker-on;
+    in property <image> speaker-off;
+    in property <image> speaker-disabled;
+    in property <image> camera-on;
+    in property <image> camera-off;
+    in property <image> camera-disabled;
+    in property <image> settings;
+    in property <image> file;   // 📄, drawn at size-file; empty without an emoji font (then `glyph-file` is shown)
+    in property <image> nudge;
+    in property <image> call-voice;
+    in property <image> call-video;
+    in property <image> attach;
+    in property <image> drawer;
+    // Greyscale, faded versions for when the button is disabled, and the send arrow in both states.
+    in property <image> nudge-off;
+    in property <image> call-voice-off;
+    in property <image> call-video-off;
+    in property <image> attach-off;
+    in property <image> drawer-off;
+    in property <image> send;
+    in property <image> send-off;
+    in property <image> autoscroll;   // ↕️, the start point of middle-click autoscroll
+
+    // Text glyphs from `app/src/emoji/icons.rs` (set once at startup by `assets::install`); the
+    // `fallback-*` ones stand in for the drawn icons above while those are empty.
+    in property <string> fallback-nudge;
+    in property <string> fallback-call-voice;
+    in property <string> fallback-call-video;
+    in property <string> fallback-attach;
+    in property <string> fallback-drawer;
+    in property <string> glyph-file;
+    in property <string> glyph-delivered;
+    in property <string> glyph-read;
+    in property <string> glyph-failed;
+    in property <string> glyph-unknown;
+    in property <string> glyph-check;
+    in property <string> glyph-mixed;
+    in property <string> glyph-close;
+    in property <string> glyph-send;
+    in property <string> glyph-expanded;
+    in property <string> glyph-collapsed;
+    in property <[string]> quick-emojis;
+}

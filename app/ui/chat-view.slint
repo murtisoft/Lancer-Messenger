@@ -1,0 +1,679 @@
+import { Theme } from "theme.slint";
+import { ChatMessage, UserStatus, EmojiCell, EmojiBridge, ChatLayout, ChatPlaces } from "types.slint";
+import { Avatar } from "avatar.slint";
+import { Scrollbar, ContextMenu } from "controls.slint";
+import { Icons } from "icons.slint";
+import { EmojiInput } from "emoji-input.slint";
+import { MessageItem } from "message-item.slint";
+
+// `fallback` is shown as plain text while `icon` is empty (no emoji font to draw it).
+component IconButton inherits Rectangle {
+    in property <image> icon;
+    in property <image> icon-off;   // shown while disabled, when there is one (else the icon is just dimmed)
+    in property <string> fallback;
+    in property <bool> enabled: true;
+    // Theme.bg-hover is almost the colour of the message box, so buttons inside it pass a lighter one.
+    in property <color> hover-bg: Theme.bg-hover;
+    callback clicked();
+    width: max(Theme.touch ? 44px : 36px, Icons.size-large + 8px);
+    height: max(Theme.touch ? 44px : 36px, Icons.size-large + 8px);
+    border-radius: Theme.radius-md;
+    background: root.enabled && touch.has-hover ? root.hover-bg : transparent;
+    opacity: root.enabled || root.icon-off.width > 0 ? 1.0 : 0.5;
+    Image {
+        source: root.enabled || root.icon-off.width == 0 ? root.icon : root.icon-off;
+        width: Icons.size-large;
+        height: Icons.size-large;
+        x: (parent.width - self.width) / 2;
+        y: (parent.height - self.height) / 2;
+        image-fit: contain;
+    }
+    if root.icon.width == 0: Text {
+        text: root.fallback;
+        color: Theme.text-secondary;
+        font-size: Theme.font-lg;
+        width: parent.width;
+        height: parent.height;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+    }
+    touch := TouchArea { enabled: root.enabled; clicked => { root.clicked(); } }
+}
+
+// A text-only button of the chat header (Invite, Leave).
+component TextButton inherits Rectangle {
+    in property <string> label;
+    in property <color> tint;
+    callback clicked();
+    width: 64px;
+    height: Theme.touch ? 44px : 28px;
+    border-radius: Theme.radius-md;
+    background: touch.has-hover ? Theme.bg-hover : transparent;
+    Text { x: 0; y: 0; width: parent.width; height: parent.height; text: root.label; color: root.tint; font-size: Theme.font-sm; horizontal-alignment: center; vertical-alignment: center; }
+    touch := TouchArea { clicked => { root.clicked(); } }
+}
+
+export component ChatView inherits Rectangle {
+    in property <string> title;
+    in property <string> subtitle;
+    in property <string> title-initial;
+    in property <color> title-tint: Theme.accent;
+    in property <image> title-avatar;
+    in property <bool> title-is-group-chat;
+    in property <UserStatus> title-status: UserStatus.online;
+    in property <[ChatMessage]> messages;
+    in property <bool> chat-open: false;   // false = nobody selected: the message box is disabled
+    in-out property <bool> emoji-open: false;
+    in property <[EmojiCell]> emoji-tabs;    // empty = plain Unicode fallback grid
+    in property <[EmojiCell]> emoji-cells;   // cells of the selected tab
+    in-out property <int> emoji-tab: 0;
+    callback emoji-category(int);
+    callback emoji-rows-visible(int, int);
+    in property <bool> attach-enabled: false;   // any open chat (a group chat offers the file to everybody online)
+    callback attach();
+    // Ctrl+V: Rust returns true when it took the clipboard (image or files), false for plain text.
+    callback paste() -> bool;
+    callback file-accept(string);   // transfer id
+    callback open-link(string);     // a link of a message: the OS opens it
+    callback file-open(string);     // transfer id: open the finished file
+    callback file-show(string);     // transfer id: show it in its folder
+    callback file-decline(string);
+    callback file-cancel(string);
+    callback send(string);
+    callback call-voice();
+    callback call-video();
+    callback nudge();
+    callback invite();
+    callback leave();
+    in property <bool> calls-enabled: true;   // false while we are in a call (any chat): both call buttons are greyed out
+    in property <bool> nudge-enabled: true;   // false for 5 s after a nudge in this chat
+    in property <string> typing-text;   // "Amy is typing…"; empty = nobody, and then the row above the message box takes no height
+    callback typing(bool);              // the message box is not empty (true) / became empty (false)
+
+    property <int> hot-area: -1;   // the text block under the pointer, and its row
+    property <int> hot-row: -1;
+    property <bool> dragging;      // a selection drag is on
+    property <length> drag-x;      // its pointer, in content coordinates sideways
+    property <length> drag-y;      // and in view coordinates downwards (it stays put while scrolling)
+    function drag-to-pointer() {
+        ChatLayout.drag(root.drag-x, root.drag-y - flick.viewport-y - max(0px, flick.height - root.laid.height));
+    }
+    // a selection dragged past the top or bottom scrolls, faster the further out
+    Timer {
+        interval: 30ms;
+        running: root.dragging && (root.drag-y < 0px || root.drag-y > flick.height);
+        triggered => {
+            flick.viewport-y = max(min(0px, flick.height - flick.viewport-height), min(0px,
+                flick.viewport-y - max(-40px, min(40px, (root.drag-y < 0px ? root.drag-y : root.drag-y - flick.height) / 3))));
+            root.drag-to-pointer();
+        }
+    }
+    // Middle-click autoscroll: the further the pointer is from where it started, the faster; any click stops.
+    property <bool> auto-scroll;
+    property <length> auto-x;      // start point, in the log
+    property <length> auto-y;
+    property <length> auto-now;    // pointer height, in the log
+    function start-auto-scroll(x: length, y: length) {
+        root.auto-x = x - log.absolute-position.x;
+        root.auto-y = y - log.absolute-position.y;
+        root.auto-now = root.auto-y;
+        root.auto-scroll = true;
+    }
+    Timer {
+        interval: 16ms;
+        running: root.auto-scroll && abs(root.auto-now - root.auto-y) > 8px;   // 8px: dead zone
+        triggered => {
+            flick.viewport-y = max(min(0px, flick.height - flick.viewport-height), min(0px,
+                flick.viewport-y - (root.auto-now - root.auto-y - (root.auto-now > root.auto-y ? 8px : -8px)) / 8));
+        }
+    }
+
+    // Focused by a press on the log: Ctrl+C / Ctrl+A work on it, typing goes back to the message box.
+    keys := FocusScope {
+        x: 0;
+        y: 0;
+        width: 0;
+        height: 0;
+        key-pressed(e) => {
+            if (e.modifiers.control || e.modifiers.meta) {
+                if (e.text == "a" || e.text == "\u{1}") { ChatLayout.select-all(); return accept; }
+                if (e.text == "c" || e.text == "\u{3}") { ChatLayout.copy(); return accept; }
+                if (e.text == "v" || e.text == "\u{16}") {
+                    input.focus-input();
+                    if (!root.paste()) { input.paste-text(); }
+                    return accept;
+                }
+                if (!e.modifiers.alt) { return reject; }
+            }
+            if (!ChatLayout.printable(e.text)) { return reject; }
+            input.focus-input();
+            input.insert(e.text);
+            return accept;
+        }
+    }
+
+    // Context menu of the log: right click, or on touch a long press (opens when the finger lifts).
+    property <length> menu-x;
+    property <length> menu-y;
+    property <string> menu-link;
+    property <bool> menu-can-copy;
+    property <bool> holding;   // a finger is down and has not scrolled
+    property <bool> held;      // ... for long enough
+    Timer {
+        interval: 500ms;
+        running: root.holding;
+        triggered => { root.held = true; root.holding = false; }
+    }
+    function open-menu(x: length, y: length, link: string) {
+        root.menu-x = x - log.absolute-position.x;
+        root.menu-y = y - log.absolute-position.y;
+        root.menu-link = link;
+        root.menu-can-copy = ChatLayout.selected();
+        chat-menu.show();
+    }
+    function context-pointer(e: PointerEvent, x: length, y: length, link: string) {
+        if (e.kind == PointerEventKind.down && e.button == PointerEventButton.middle) {
+            root.start-auto-scroll(x, y);
+        } else if (e.kind == PointerEventKind.down) {
+            root.held = false;
+            root.holding = ChatLayout.finger && e.button == PointerEventButton.left;
+        } else if (e.kind == PointerEventKind.up) {
+            root.holding = false;
+            if (e.button == PointerEventButton.right || root.held) { root.open-menu(x, y, link); }
+        } else if (e.kind == PointerEventKind.cancel) {
+            root.holding = false;
+            root.held = false;
+        }
+    }
+    // never shown: its `copy` puts a link on the clipboard
+    link-clip := TextInput { visible: false; width: 0; height: 0; }
+
+    // true while the message list follows the newest message; a switch of chat follows again
+    property <bool> stick: true;
+    in property <int> draft-reset;   // bumped by Rust: throw away the unsent text
+    changed draft-reset => { input.clear(); }
+    changed title => { root.auto-scroll = false; root.stick = true; flick.viewport-y = min(0px, flick.height - flick.viewport-height); }
+
+    // message box height: one line is `Theme.input-height`; it grows with the text up to 6 lines, then scrolls
+    property <length> line-h: Math.ceil(Theme.font-md * 1.3 / 1px) * 1px;   // 1.3 = LINE_FACTOR in emoji/bridge.rs
+    property <length> box-h: Math.max(Theme.input-height, Math.min(Math.ceil(input.content-height / 1px * EmojiBridge.scale) / EmojiBridge.scale * 1px, 6 * root.line-h) + 2 * Theme.space-md);   // whole pixels keep the text sharp
+    property <length> input-area-h: root.box-h + 2 * Theme.space-lg;
+    property <length> typing-h: root.typing-text != "" ? Math.ceil(Theme.font-sm * 1.6 / 1px) * 1px : 0px;
+    // emoji picker sizes
+    property <[string]> emojis: Icons.quick-emojis;
+    property <length> cell: Theme.touch ? 44px : 36px;   // 44px: a finger
+    property <int> cols: Theme.touch ? 6 : 8;
+    property <length> tab-h: Theme.touch ? 40px : 32px;
+    property <length> grid-h: 6 * root.cell;
+
+    // the chat log as laid out by Rust; asked again whenever an argument changes
+    // Re-wrapping is the costly part of a resize, so it waits until the width has stopped changing.
+    property <length> settled-width;   // 0 until first measured: then the live width is used
+    property <length> seen-width;      // the width at the timer's last tick
+    Timer {
+        interval: 150ms;
+        running: flick.width != root.settled-width;
+        triggered => {
+            if (flick.width == root.seen-width) { root.settled-width = flick.width; }
+            root.seen-width = flick.width;
+        }
+    }
+    property <ChatPlaces> laid: ChatLayout.layout(ChatLayout.revision,
+        root.settled-width > 0px ? root.settled-width : flick.width, EmojiBridge.scale, Theme.touch);
+
+    background: Theme.bg-chat;
+
+    // Plain positioning instead of a VerticalLayout: a layout does not give leftover height to a
+    // Flickable, and sizing a layout child from root.height creates a binding loop.
+    Rectangle {
+        // top bar
+        Rectangle {
+            y: 0;
+            width: parent.width;
+            height: Theme.header-height;
+            background: Theme.bg-chat;
+            HorizontalLayout {
+                visible: root.chat-open;
+                padding-left: Theme.space-lg;
+                padding-right: Theme.space-md;
+                spacing: Theme.space-md;
+                VerticalLayout {
+                    alignment: center;
+                    Avatar {
+                        initial: root.title-is-group-chat ? "#" : root.title-initial;
+                        tint: root.title-tint;
+                        picture: root.title-avatar;
+                        size: Theme.avatar-md;
+                        show-status: !root.title-is-group-chat;
+                        status: root.title-status;
+                        ring: Theme.bg-chat;
+                    }
+                }
+                VerticalLayout {
+                    horizontal-stretch: 1;
+                    alignment: center;
+                    Rectangle {
+                        height: 20px;
+                        Text { x: 0; y: 0; width: parent.width; height: parent.height; text: root.title; color: Theme.text-primary; font-size: Theme.font-md; font-weight: 700; overflow: elide; vertical-alignment: center; }
+                    }
+                    Rectangle {
+                        height: 16px;
+                        Text { x: 0; y: 0; width: parent.width; height: parent.height; text: root.subtitle; color: Theme.text-muted; font-size: Theme.font-xs; overflow: elide; vertical-alignment: center; }
+                    }
+                }
+                if root.title-is-group-chat: VerticalLayout {
+                    alignment: center;
+                    TextButton { label: "+ Invite"; tint: Theme.text-secondary; clicked => { root.invite(); } }
+                }
+                if root.title-is-group-chat: VerticalLayout {
+                    alignment: center;
+                    TextButton { label: "Leave"; tint: Theme.danger; clicked => { root.leave(); } }
+                }
+                VerticalLayout { alignment: center; IconButton { icon: Icons.nudge; icon-off: Icons.nudge-off; fallback: Icons.fallback-nudge; enabled: root.chat-open && root.nudge-enabled; clicked => { root.nudge(); } } }
+                VerticalLayout { alignment: center; IconButton { icon: Icons.call-voice; icon-off: Icons.call-voice-off; fallback: Icons.fallback-call-voice; enabled: root.calls-enabled; clicked => { root.call-voice(); } } }
+                VerticalLayout { alignment: center; IconButton { icon: Icons.call-video; icon-off: Icons.call-video-off; fallback: Icons.fallback-call-video; enabled: root.calls-enabled; clicked => { root.call-video(); } } }
+            }
+            Rectangle { y: parent.height - 1px; height: 1px; background: Theme.border; }
+        }
+
+        // messages
+        log := Rectangle {
+            y: Theme.header-height;
+            width: parent.width;
+            height: root.height - Theme.header-height - (root.input-area-h) - root.typing-h;
+            clip: true;
+            flick := Flickable {
+                width: parent.width - 12px;     // the scrollbar sits in the rest
+                height: parent.height;
+                viewport-height: max(root.laid.height, self.height);
+                // Keep the newest message in view while the user has not scrolled up (`stick`). Height changes
+                // can arrive late (wrapped text, file cards, window resize), so every one of them re-snaps.
+                changed viewport-height => { if (root.stick) { self.viewport-y = min(0px, self.height - self.viewport-height); } }
+                changed height => { if (root.stick) { self.viewport-y = min(0px, self.height - self.viewport-height); } }
+                // also fires for scrollbar drags and the programmatic snaps (those end at the bottom)
+                changed viewport-y => { root.stick = self.viewport-y <= self.height - self.viewport-height + 8px; }
+                // the empty space around the rows
+                TouchArea {
+                    x: 0;
+                    y: 0;
+                    width: flick.width;
+                    height: flick.viewport-height;
+                    pointer-event(e) => { root.context-pointer(e, self.absolute-position.x + self.mouse-x, self.absolute-position.y + self.mouse-y, ""); }
+                }
+                Rectangle {
+                    changed height => { if (root.stick) { flick.viewport-y = min(0px, flick.height - flick.viewport-height); } }
+                    x: 0;
+                    // short chats sit at the bottom. A drag scrolls by fractions of a pixel: shift the content
+                    // back onto the physical pixel grid, so the text bitmaps are not resampled.
+                    property <length> top: max(0px, flick.height - root.laid.height);
+                    y: Math.round((self.top + flick.viewport-y) / 1px * EmojiBridge.scale) / EmojiBridge.scale * 1px - flick.viewport-y;
+                    width: flick.width;
+                    height: root.laid.height;
+                    for m[i] in root.messages: MessageItem {
+                        msg: m;
+                        text-hover: root.hot-row == i;
+                        place: root.laid.rows[i];
+                        x: Theme.space-lg;
+                        y: self.place.y;
+                        width: parent.width - 2 * Theme.space-lg;
+                        height: self.place.height;
+                        file-accept(id) => { root.file-accept(id); }
+                        open-link(target) => { root.open-link(target); }
+                        held: root.held;
+                        context-pointer(e, x, y, link) => { root.context-pointer(e, x, y, link); }
+                        file-open(id) => { root.file-open(id); }
+                        file-show(id) => { root.file-show(id); }
+                        file-decline(id) => { root.file-decline(id); }
+                        file-cancel(id) => { root.file-cancel(id); }
+                    }
+                }
+            }
+            // Selection: areas above the Flickable, only over text. A press there never reaches
+            // it; a press elsewhere, and the wheel, fall through.
+            if !ChatLayout.finger: Rectangle {
+                x: 0;
+                y: 0;
+                width: flick.width;
+                height: parent.height;
+                clip: true;
+                for a[i] in ChatLayout.areas: TouchArea {
+                    x: a.x;
+                    y: a.y + flick.viewport-y + max(0px, flick.height - root.laid.height);
+                    width: a.w;
+                    height: a.h;
+                    mouse-cursor: a.link >= 0 ? MouseCursor.pointer : MouseCursor.text;
+                    changed has-hover => {
+                        if (self.has-hover) {
+                            root.hot-area = i;
+                            root.hot-row = a.row;
+                        } else if (root.hot-area == i) {
+                            root.hot-area = -1;
+                            root.hot-row = -1;
+                        }
+                    }
+                    pointer-event(e) => {
+                        if (e.kind == PointerEventKind.down && e.button == PointerEventButton.middle) {
+                            root.start-auto-scroll(self.absolute-position.x + self.mouse-x, self.absolute-position.y + self.mouse-y);
+                        } else if (e.kind == PointerEventKind.down && e.button == PointerEventButton.left) {
+                            keys.focus();
+                            root.dragging = true;
+                            root.drag-x = a.x + self.mouse-x;
+                            root.drag-y = self.y + self.mouse-y;
+                            ChatLayout.press(a.x + self.mouse-x, a.y + self.mouse-y, e.modifiers.shift);
+                        } else if (e.kind == PointerEventKind.up && e.button == PointerEventButton.right) {
+                            root.open-menu(self.absolute-position.x + self.mouse-x, self.absolute-position.y + self.mouse-y,
+                                a.link >= 0 ? root.messages[a.row].link-targets[a.link] : "");
+                        } else if (e.kind == PointerEventKind.up || e.kind == PointerEventKind.cancel) {
+                            root.dragging = false;
+                        }
+                    }
+                    moved => {
+                        if (self.pressed) {
+                            root.drag-x = a.x + self.mouse-x;
+                            root.drag-y = self.y + self.mouse-y;
+                            root.drag-to-pointer();
+                        }
+                    }
+                    clicked => {
+                        if (a.link >= 0 && !ChatLayout.selected()) {
+                            root.open-link(root.messages[a.row].link-targets[a.link]);
+                        }
+                    }
+                }
+            }
+            chat-menu := ContextMenu {
+                x: max(0px, min(root.menu-x, parent.width - self.width));
+                y: max(0px, min(root.menu-y, parent.height - self.height));
+                items: ["Copy", "Copy link"];
+                enabled-items: [root.menu-can-copy, root.menu-link != ""];
+                chosen(i) => {
+                    if (i == 0) {
+                        ChatLayout.copy();
+                    } else {
+                        link-clip.text = root.menu-link;
+                        link-clip.select-all();
+                        link-clip.copy();
+                    }
+                }
+            }
+            Scrollbar {
+                x: parent.width - self.width - 2px;
+                y: 0;
+                height: parent.height;
+                view: flick.height;
+                content: flick.viewport-height;
+                offset <=> flick.viewport-y;
+            }
+            // the start point of the autoscroll
+            Rectangle {
+                visible: root.auto-scroll;
+                width: 32px;
+                height: 32px;
+                x: root.auto-x - self.width / 2;
+                y: root.auto-y - self.height / 2;
+                if Icons.autoscroll.width > 0: Image {
+                    source: Icons.autoscroll;
+                    width: Icons.size-large;
+                    height: Icons.size-large;
+                }
+                if Icons.autoscroll.width == 0: Text { text: "↕"; color: Theme.text-primary; font-size: Theme.font-md; }
+            }
+            // on top while autoscrolling: follows the pointer and takes the click that stops it
+            TouchArea {
+                visible: root.auto-scroll;
+                x: 0;
+                y: 0;
+                width: parent.width;
+                height: parent.height;
+                changed mouse-y => { root.auto-now = self.mouse-y; }
+                pointer-event(e) => {
+                    if (e.kind == PointerEventKind.down) { root.auto-scroll = false; }
+                }
+            }
+        }
+
+        // who is typing: a row between the messages and the message box
+        if root.typing-text != "": Text {
+            x: Theme.space-lg;
+            y: parent.height - root.input-area-h - root.typing-h;
+            width: parent.width - 2 * Theme.space-lg;
+            height: root.typing-h;
+            text: root.typing-text;
+            color: Theme.text-muted;
+            font-size: Theme.font-sm;
+            font-italic: true;
+            vertical-alignment: center;
+            overflow: elide;
+        }
+
+        // input
+        Rectangle {
+            y: parent.height - self.height;
+            width: parent.width;
+            height: root.input-area-h;
+            Rectangle {
+                x: Theme.space-lg;
+                y: Theme.space-lg;
+                width: parent.width - 2 * Theme.space-lg;
+                height: root.box-h;
+                border-radius: Theme.radius-md;
+                background: Theme.bg-input;
+                opacity: root.chat-open ? 1.0 : 0.5;
+
+                HorizontalLayout {
+                    padding-left: Theme.space-md;
+                    padding-right: Theme.space-sm;
+                    spacing: Theme.space-sm;
+                    Rectangle {
+                        property <length> menu-x: 0px;
+                        property <length> menu-y: 0px;
+                        property <bool> has-sel: input.has-selection;
+                        input-menu := ContextMenu {
+                            x: parent.menu-x;
+                            y: parent.menu-y - self.height;     // opens upwards: the box is at the window's bottom
+                            items: ["Cut", "Copy", "Paste", "Select all"];
+                            enabled-items: [parent.has-sel, parent.has-sel, true, input.text != ""];
+                            chosen(i) => {
+                                if (i == 0) { input.cut(); }
+                                else if (i == 1) { input.copy(); }
+                                else if (i == 2) { if (!root.paste()) { input.paste-text(); } }   // image/files first, like Ctrl+V
+                                else { input.select-all(); }
+                                input.focus-input();
+                            }
+                        }
+                        input := EmojiInput {
+                            enabled: root.chat-open;
+                            x: 0px;                         // a child without x/y is centred, which shifted the text by 6px
+                            width: parent.width - 12px;     // room for the scrollbar
+                            height: parent.height;
+                            changed text => { root.typing(self.text != ""); }
+                            paste-requested() => { return root.chat-open && root.paste(); }
+                            right-clicked(x, y) => {
+                                parent.menu-x = x;
+                                parent.menu-y = y;
+                                input-menu.show();
+                            }
+                            accepted => {
+                                if (self.text != "" && root.chat-open) { root.send(self.text); }
+                                self.clear();
+                            }
+                        }
+                        if input.content-height > input.height: Scrollbar {
+                            x: parent.width - self.width - 2px;
+                            y: 2px;
+                            height: parent.height - 4px;
+                            view: input.height;
+                            content: input.content-height;
+                            offset <=> input.viewport-y;
+                        }
+                        if input.text == "": Text {
+                            text: root.chat-open ? "Message " + root.title : "Select a contact to start chatting";
+                            color: Theme.text-muted;
+                            font-size: Theme.font-md;
+                            vertical-alignment: center;
+                            width: parent.width;
+                            height: parent.height;
+                            overflow: elide;
+                        }
+                    }
+                    VerticalLayout {
+                        alignment: center;
+                        IconButton {
+                            icon: Icons.attach;
+                            icon-off: Icons.attach-off;
+                            fallback: Icons.fallback-attach;
+                            hover-bg: Theme.bg-selected.brighter(0.2);
+                            enabled: root.attach-enabled;
+                            clicked => { if (root.attach-enabled) { root.attach(); } }
+                        }
+                    }
+                    VerticalLayout {
+                        alignment: center;
+                        IconButton { icon: Icons.drawer; icon-off: Icons.drawer-off; fallback: Icons.fallback-drawer; hover-bg: Theme.bg-selected.brighter(0.2); enabled: root.chat-open; clicked => { if (root.chat-open) { root.emoji-open = !root.emoji-open; if (root.emoji-open) { root.emoji-category(root.emoji-tab); } } } }
+                    }
+                    VerticalLayout {
+                        alignment: center;
+                        Rectangle {
+                            width: Theme.touch ? 44px : 36px;
+                            height: Theme.touch ? 44px : 32px;
+                            border-radius: Theme.radius-sm;
+                            background: !root.chat-open ? Theme.bg-selected : send-touch.has-hover ? Theme.accent-hover : Theme.accent;
+                            Image {
+                                source: root.chat-open ? Icons.send : Icons.send-off;
+                                width: Icons.size-small;
+                                height: Icons.size-small;
+                                x: (parent.width - self.width) / 2;
+                                y: (parent.height - self.height) / 2;
+                                image-fit: contain;
+                            }
+                            if Icons.send.width == 0: Text { x: 0; y: 0; width: parent.width; height: parent.height; text: Icons.glyph-send; color: Theme.text-on-accent; font-size: Theme.font-md; horizontal-alignment: center; vertical-alignment: center; }
+                            send-touch := TouchArea {
+                                enabled: root.chat-open;
+                                clicked => {
+                                    if (input.text != "" && root.chat-open) { root.send(input.text); }
+                                    input.clear();
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // ---- emoji picker, fallback: a plain Unicode grid (`Icons.quick-emojis`) while there is no emoji font; picking inserts the character ----
+    if root.emoji-open && root.chat-open: TouchArea {
+        // click anywhere outside the panel closes it
+        x: 0;
+        y: 0;
+        width: root.width;
+        height: root.height;
+        clicked => { root.emoji-open = false; }
+    }
+    if root.emoji-open && root.chat-open && root.emoji-tabs.length == 0: Rectangle {
+        width: root.cols * root.cell + 2 * Theme.space-sm;
+        height: Math.ceil(root.emojis.length / root.cols) * root.cell + 2 * Theme.space-sm;
+        x: root.width - self.width - Theme.space-lg;
+        y: root.height - (root.input-area-h) - self.height - Theme.space-xs;
+        background: Theme.bg-sidebar;
+        border-radius: Theme.radius-md;
+        border-width: 1px;
+        border-color: Theme.border;
+        TouchArea {}   // clicks inside the panel must not reach the closer behind it
+        for e[i] in root.emojis: Rectangle {
+            x: Theme.space-sm + Math.mod(i, root.cols) * root.cell;
+            y: Theme.space-sm + Math.floor(i / root.cols) * root.cell;
+            width: root.cell;
+            height: root.cell;
+            border-radius: Theme.radius-sm;
+            background: pick.has-hover ? Theme.bg-hover : transparent;
+            Text { text: e; font-size: 22px; horizontal-alignment: center; vertical-alignment: center; }
+            pick := TouchArea {
+                clicked => {
+                    input.insert(e);
+                    input.focus-input();
+                    root.emoji-open = false;
+                }
+            }
+        }
+    }
+
+
+    // ---- emoji picker: category tabs and a scrolling grid of rendered emoji. Rust renders only the rows in
+    // view (`emoji-rows-visible`); the others stay empty until scrolled to. ----
+    if root.emoji-open && root.chat-open && root.emoji-tabs.length > 0: Rectangle {
+        width: root.cols * root.cell + 2 * Theme.space-sm + 12px;
+        height: 2 * Theme.space-sm + root.tab-h + 4px + root.grid-h;
+        x: root.width - self.width - Theme.space-lg;
+        y: root.height - (root.input-area-h) - self.height - Theme.space-xs;
+        background: Theme.bg-sidebar;
+        border-radius: Theme.radius-md;
+        border-width: 1px;
+        border-color: Theme.border;
+        TouchArea {}   // clicks inside the panel must not reach the closer behind it
+        Rectangle {   // lighter strip behind the category tabs
+            x: 1px;
+            y: 1px;
+            width: parent.width - 2px;
+            height: Theme.space-sm + root.tab-h + 1px;
+            background: Theme.bg-sidebar.brighter(0.25);
+            border-top-left-radius: Theme.radius-md - 1px;
+            border-top-right-radius: Theme.radius-md - 1px;
+        }
+        for t[i] in root.emoji-tabs: Rectangle {
+            x: Theme.space-sm + i * (root.cols * root.cell / root.emoji-tabs.length);
+            y: Theme.space-sm;
+            width: root.cols * root.cell / root.emoji-tabs.length;
+            height: root.tab-h;
+            border-radius: Theme.radius-sm;
+            background: i == root.emoji-tab ? Theme.bg-selected : tab-touch.has-hover ? Theme.bg-selected.with-alpha(0.5) : transparent;
+            Image { source: t.image; x: (parent.width - self.width) / 2; y: (parent.height - self.height) / 2; width: 20px; height: 20px; image-fit: contain; }
+            tab-touch := TouchArea {
+                clicked => {
+                    root.emoji-tab = i;
+                    grid.viewport-y = 0px;
+                    root.emoji-category(i);
+                }
+            }
+        }
+        grid := Flickable {
+            x: Theme.space-sm;
+            y: Theme.space-sm + root.tab-h + 4px;
+            width: root.cols * root.cell;
+            height: root.grid-h;
+            viewport-width: self.width;
+            viewport-height: Math.ceil(root.emoji-cells.length / root.cols) * root.cell;
+            changed viewport-y => {
+                // Rust slices the cells in rows of 8 (`COLS` in `emoji/picker.rs`): convert our rows of `cols`
+                // cells into those rows.
+                root.emoji-rows-visible(
+                    Math.floor(Math.floor(-self.viewport-y / root.cell) * root.cols / 8),
+                    Math.floor((Math.ceil((-self.viewport-y + self.height) / root.cell) * root.cols - 1) / 8));
+            }
+            for e[i] in root.emoji-cells: Rectangle {
+                x: Math.mod(i, root.cols) * root.cell;
+                y: Math.floor(i / root.cols) * root.cell;
+                width: root.cell;
+                height: root.cell;
+                border-radius: Theme.radius-sm;
+                background: cell-touch.has-hover ? Theme.bg-hover : transparent;
+                Image { source: e.image; x: (parent.width - self.width) / 2; y: (parent.height - self.height) / 2; width: 24px; height: 24px; image-fit: contain; }
+                cell-touch := TouchArea {
+                    clicked => {
+                        input.insert(e.text);
+                        input.focus-input();
+                        root.emoji-open = false;
+                    }
+                }
+            }
+        }
+        Scrollbar {
+            x: Theme.space-sm + root.cols * root.cell + 2px;
+            y: grid.y;
+            height: grid.height;
+            view: grid.height;
+            content: grid.viewport-height;
+            offset <=> grid.viewport-y;
+        }
+    }
+}

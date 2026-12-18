@@ -1,0 +1,178 @@
+import { Icons } from "icons.slint";
+import { Theme } from "theme.slint";
+import { PickerRow } from "types.slint";
+import { Avatar } from "avatar.slint";
+import { Scrollbar } from "controls.slint";
+
+// Tri-state checkbox: 0 unchecked, 1 partial (some of a role), 2 checked.
+component Check inherits Rectangle {
+    in property <int> state;
+    in property <bool> dim: false;
+    width: 18px;
+    height: 18px;
+    border-radius: 4px;
+    border-width: 2px;
+    border-color: root.state > 0 ? Theme.accent : Theme.text-muted;
+    background: root.state > 0 ? Theme.accent : transparent;
+    opacity: root.dim ? 0.5 : 1.0;
+    Text {
+        x: 0;
+        y: 0;
+        width: parent.width;
+        height: parent.height;
+        text: root.state == 2 ? Icons.glyph-check : root.state == 1 ? Icons.glyph-mixed : "";
+        color: Theme.text-on-accent;
+        font-size: 12px;
+        font-weight: 700;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+    }
+}
+
+// Page shown in the chat area (not a popup) to choose the members of a group chat: the whole peer
+// hierarchy with an "Everyone" box and one box per grouping. Rust owns the check state and sends the
+// rows (`PickerRow`: kind 0 everyone, 1 grouping, 2 peer); `toggled(i)` says which row was clicked.
+export component GroupChatPicker inherits Rectangle {
+    in property <string> title: "New group chat";
+    in property <string> action: "Create";
+    in property <[PickerRow]> rows;
+    in property <int> count;
+    // Button row: buttons are 32 px high, 44 px on touch screens (the layout padding is 16 px).
+    property <length> footer-h: Theme.touch ? 76px : 64px;
+    callback toggled(int);
+    callback create();
+    callback cancel();
+
+    property <bool> can-create: root.count > 0;
+
+    background: Theme.bg-chat;
+
+    // header
+    Rectangle {
+        x: 0;
+        y: 0;
+        width: parent.width;
+        height: Theme.header-height;
+        Text {
+            x: Theme.space-lg;
+            y: 0;
+            height: parent.height;
+            text: root.title;
+            color: Theme.text-primary;
+            font-size: Theme.font-lg;
+            font-weight: 700;
+            vertical-alignment: center;
+        }
+        Text {
+            x: parent.width - self.width - Theme.space-lg;
+            y: 0;
+            width: 160px;
+            height: parent.height;
+            text: root.count + " selected";
+            color: Theme.text-secondary;
+            font-size: Theme.font-sm;
+            horizontal-alignment: right;
+            vertical-alignment: center;
+        }
+        Rectangle { y: parent.height - 1px; height: 1px; background: Theme.border; }
+    }
+
+    // peer hierarchy
+    Rectangle {
+        x: 0;
+        y: Theme.header-height;
+        width: parent.width;
+        height: parent.height - Theme.header-height - root.footer-h;
+        clip: true;
+
+        if root.rows.length <= 1: Text {
+            x: 0;
+            y: 0;
+            width: parent.width;
+            height: parent.height;
+            text: "No one is online right now.";
+            color: Theme.text-muted;
+            font-size: Theme.font-sm;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+        }
+        pick-flick := Flickable {
+            width: parent.width - 12px;
+            viewport-height: rows-box.preferred-height + Theme.space-lg;
+            rows-box := VerticalLayout {
+                padding: Theme.space-md;
+                spacing: 2px;
+                for r[i] in root.rows: Rectangle {
+                    height: r.kind == 1 || Theme.touch ? 44px : 40px;
+                    border-radius: Theme.radius-md;
+                    background: row-touch.has-hover && !r.locked ? Theme.bg-hover : transparent;
+                    HorizontalLayout {
+                        // tree: Everyone, then groupings one level in, then their peers two levels in
+                        padding-left: Theme.space-md + r.kind * Theme.space-xl;
+                        padding-right: Theme.space-md;
+                        spacing: Theme.space-md;
+                        alignment: start;
+                        VerticalLayout {
+                            alignment: center;
+                            Check { state: r.locked ? 2 : r.state; dim: r.locked; }
+                        }
+                        if r.kind == 2: VerticalLayout {
+                            alignment: center;
+                            Avatar {
+                                initial: r.initial;
+                                tint: r.tint;
+                                picture: r.avatar;
+                                size: Theme.avatar-sm;
+                            }
+                        }
+                        Text {
+                            vertical-alignment: center;
+                            overflow: elide;
+                            text: r.locked ? r.name + "  (member)" : r.name;
+                            color: Theme.text-primary;
+                            font-size: r.kind == 2 ? Theme.font-sm : Theme.font-md;
+                            font-weight: r.kind == 2 ? 400 : 700;
+                        }
+                    }
+                    row-touch := TouchArea { enabled: !r.locked; clicked => { root.toggled(i); } }
+                }
+            }
+        }
+        Scrollbar {
+            x: parent.width - self.width - 2px;
+            y: 2px;
+            height: parent.height - 4px;
+            view: pick-flick.height;
+            content: pick-flick.viewport-height;
+            offset <=> pick-flick.viewport-y;
+        }
+    }
+
+    // buttons
+    Rectangle {
+        x: 0;
+        y: parent.height - root.footer-h;
+        width: parent.width;
+        height: root.footer-h;
+        Rectangle { y: 0; height: 1px; background: Theme.border; }
+        HorizontalLayout {
+            padding: Theme.space-lg;
+            spacing: Theme.space-sm;
+            alignment: end;
+            Rectangle {
+                width: 90px;
+                border-radius: Theme.radius-md;
+                background: cancel-touch.has-hover ? Theme.bg-hover : transparent;
+                Text { x: 0; y: 0; width: parent.width; height: parent.height; text: "Cancel"; color: Theme.text-secondary; font-size: Theme.font-sm; horizontal-alignment: center; vertical-alignment: center; }
+                cancel-touch := TouchArea { clicked => { root.cancel(); } }
+            }
+            Rectangle {
+                width: 150px;
+                border-radius: Theme.radius-md;
+                background: root.can-create ? (create-touch.has-hover ? Theme.accent-hover : Theme.accent) : Theme.bg-input;
+                Text { x: 0; y: 0; width: parent.width; height: parent.height; text: root.action; color: root.can-create ? Theme.text-on-accent : Theme.text-muted; font-size: Theme.font-sm; font-weight: 700; horizontal-alignment: center; vertical-alignment: center; }
+                create-touch := TouchArea { enabled: root.can-create; clicked => { root.create(); } }
+            }
+        }
+    }
+}

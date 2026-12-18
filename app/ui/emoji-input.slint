@@ -1,0 +1,181 @@
+import { Theme } from "theme.slint";
+import { EmojiBridge, EditState, CaretRect, SelRect } from "types.slint";
+
+// Multi-line text box that draws its text (colour emoji included) as a Rust-rendered bitmap. Slint's
+// TextInput cannot draw colour glyphs. Editing is `EmojiBridge.edit` (grapheme-aware); lines wrap at
+// the box width, and the caret, selection and click positions come from the bitmap's layout.
+// Enter sends (`accepted`), Shift+Enter starts a new line. The box scrolls vertically to keep the
+// caret in view (`viewport-y`); its height is set by the caller.
+export component EmojiInput inherits Rectangle {
+    in property <bool> enabled: true;
+    in property <length> font-size: Theme.font-md;
+    in property <color> text-color: Theme.text-primary;
+    out property <string> text;
+    out property <int> cursor;      // byte offsets; equal = no selection
+    out property <int> anchor;
+    out property <bool> has-selection: root.cursor != root.anchor;
+    out property <length> content-height: root.content-h;   // height of all lines, for a caller that sizes the box
+    callback accepted();            // Enter
+    callback right-clicked(length, length);   // mouse x, y in the box (the caller shows its menu)
+    callback paste-requested() -> bool;   // Ctrl+V: return true when the caller took the clipboard
+
+    property <EditState> st;
+    in-out property <length> viewport-y: 0px;   // 0 .. -(content - height), like a Flickable (a Scrollbar binds to it)
+    property <length> goal-x: 0px;          // column kept while moving up and down
+    property <bool> keep-goal: false;
+    property <bool> blink-on: true;         // caret phase; any edit or move shows it again
+    property <length> wrap: root.width;
+    property <length> content-h: EmojiBridge.text-height(root.text, root.wrap, root.font-size, EmojiBridge.scale);
+    property <length> top-pad: root.content-h < root.height ? Math.floor((root.height - root.content-h) / 2px) * 1px : 0px;
+    // where the text starts on screen, on a whole physical pixel: else the bitmap is resampled and blurs
+    property <length> shift: Math.round((root.top-pad + root.viewport-y) / 1px * EmojiBridge.scale) / EmojiBridge.scale * 1px;
+    property <CaretRect> caret: EmojiBridge.caret-rect(root.text, root.cursor, root.wrap, root.font-size, EmojiBridge.scale);
+    property <[SelRect]> sels: root.has-selection ? EmojiBridge.selection-rects(root.text, root.cursor, root.anchor, root.wrap, root.font-size, EmojiBridge.scale) : [];
+    property <image> bitmap: EmojiBridge.text-image(root.text, root.wrap, root.font-size, root.text-color, EmojiBridge.scale);
+
+    clip: true;
+    changed width => { root.reveal(); }
+    changed height => { root.reveal(); }
+
+    public function focus-input() { scope.focus(); }
+    public function select-all() { root.apply("select-all", ""); }
+    public function insert(s: string) { root.apply("insert", s); }
+    public function cut() { root.apply("cut", ""); }
+    public function copy() { root.apply("copy", ""); }
+    public function paste-text() { root.apply("paste", ""); }
+    public function clear() {
+        root.text = "";
+        root.cursor = 0;
+        root.anchor = 0;
+        root.viewport-y = 0px;
+        root.keep-goal = false;
+    }
+
+    function apply(op: string, arg: string) {
+        root.st = EmojiBridge.edit({ text: root.text, cursor: root.cursor, anchor: root.anchor }, op, arg);
+        root.text = root.st.text;
+        root.cursor = root.st.cursor;
+        root.anchor = root.st.anchor;
+        root.keep-goal = false;
+        root.reveal();
+    }
+    // Scroll the least that shows the caret line.
+    function reveal() {
+        root.blink-on = true;
+        if (root.content-h <= root.height) {
+            root.viewport-y = 0px;
+            return;
+        }
+        root.viewport-y = -Math.max(0px, Math.min(root.content-h - root.height,
+            Math.max(root.caret.y + root.caret.height - root.height, Math.min(-root.viewport-y, root.caret.y))));
+    }
+    // Put the caret at the mouse position (in the box); `select` keeps the anchor (shift-click, drag).
+    function place(x: length, y: length, select: bool) {
+        root.cursor = EmojiBridge.hit-offset(root.text, x, y - root.viewport-y - root.top-pad, root.wrap, root.font-size, EmojiBridge.scale);
+        if (!select) { root.anchor = root.cursor; }
+        root.keep-goal = false;
+        root.reveal();
+    }
+    function vertical(dir: int, select: bool) {
+        if (!root.keep-goal) { root.goal-x = root.caret.x; }
+        root.cursor = EmojiBridge.move-vertical(root.text, root.cursor, dir, root.goal-x, root.wrap, root.font-size, EmojiBridge.scale);
+        if (!select) { root.anchor = root.cursor; }
+        root.keep-goal = true;
+        root.reveal();
+    }
+    // Home / End: the start / end of the line the caret is on.
+    function to-line-edge(end: bool, select: bool) {
+        root.cursor = end ? EmojiBridge.line-end(root.text, root.cursor, root.wrap, root.font-size, EmojiBridge.scale)
+                          : EmojiBridge.line-start(root.text, root.cursor, root.wrap, root.font-size, EmojiBridge.scale);
+        if (!select) { root.anchor = root.cursor; }
+        root.keep-goal = false;
+        root.reveal();
+    }
+
+    scope := FocusScope {
+        enabled: root.enabled;
+        changed has-focus => { root.blink-on = true; }
+        key-pressed(e) => {
+            if (!root.enabled) { return reject; }
+            if (e.text == Key.Return) {
+                if (e.modifiers.shift) { root.apply("insert", "\n"); } else { root.accepted(); }
+                return accept;
+            }
+            if (e.modifiers.control || e.modifiers.meta) {
+                if (e.text == "a" || e.text == "\u{1}") { root.apply("select-all", ""); return accept; }
+                if (e.text == "c" || e.text == "\u{3}") { root.apply("copy", ""); return accept; }
+                if (e.text == "x" || e.text == "\u{18}") { root.apply("cut", ""); return accept; }
+                if (e.text == "v" || e.text == "\u{16}") {
+                    if (!root.paste-requested()) { root.apply("paste", ""); }   // an image or files go to the caller, text is pasted here
+                    return accept;
+                }
+                if (e.text == Key.LeftArrow) { root.apply("word-left", e.modifiers.shift ? "shift" : ""); return accept; }
+                if (e.text == Key.RightArrow) { root.apply("word-right", e.modifiers.shift ? "shift" : ""); return accept; }
+                if (e.text == Key.Backspace) { root.apply("word-backspace", ""); return accept; }
+                if (e.text == Key.Delete) { root.apply("word-delete", ""); return accept; }
+                if (e.text == Key.Home) { root.apply("home", e.modifiers.shift ? "shift" : ""); return accept; }
+                if (e.text == Key.End) { root.apply("end", e.modifiers.shift ? "shift" : ""); return accept; }
+                if (!e.modifiers.alt) { return reject; }   // Ctrl+Alt is AltGr on some systems: that types
+            }
+            if (e.text == Key.Backspace) { root.apply("backspace", ""); return accept; }
+            if (e.text == Key.Delete) { root.apply("delete", ""); return accept; }
+            if (e.text == Key.LeftArrow) { root.apply("left", e.modifiers.shift ? "shift" : ""); return accept; }
+            if (e.text == Key.RightArrow) { root.apply("right", e.modifiers.shift ? "shift" : ""); return accept; }
+            if (e.text == Key.UpArrow) { root.vertical(-1, e.modifiers.shift); return accept; }
+            if (e.text == Key.DownArrow) { root.vertical(1, e.modifiers.shift); return accept; }
+            if (e.text == Key.Home) { root.to-line-edge(false, e.modifiers.shift); return accept; }
+            if (e.text == Key.End) { root.to-line-edge(true, e.modifiers.shift); return accept; }
+            if (e.text != "" && e.text != Key.Escape && e.text != Key.Tab) { root.apply("insert", e.text); return accept; }
+            return reject;
+        }
+
+        if scope.has-focus: Rectangle {
+            for r in root.sels: Rectangle {
+                x: r.x;
+                y: root.shift + r.y;
+                width: r.width;
+                height: r.height;
+                background: Theme.accent.with-alpha(0.45);
+            }
+        }
+        Image {
+            source: root.bitmap;
+            x: 0px;
+            y: root.shift;
+            width: Math.ceil(self.source.width / EmojiBridge.scale) * 1px;
+            height: Math.ceil(self.source.height / EmojiBridge.scale) * 1px;
+        }
+        Timer {
+            interval: 530ms;
+            running: scope.has-focus && root.enabled && !root.has-selection;
+            triggered => { root.blink-on = !root.blink-on; }
+        }
+        if scope.has-focus && root.enabled && (root.blink-on || root.has-selection): Rectangle {
+            x: root.caret.x;
+            y: root.shift + root.caret.y;
+            width: 1px;
+            height: root.caret.height;
+            background: root.text-color;
+        }
+        TouchArea {
+            enabled: root.enabled;
+            mouse-cursor: MouseCursor.text;
+            pointer-event(e) => {
+                if (e.button == PointerEventButton.left && e.kind == PointerEventKind.down) {
+                    scope.focus();
+                    root.place(self.mouse-x, self.mouse-y, e.modifiers.shift);
+                }
+                if (e.button == PointerEventButton.right && e.kind == PointerEventKind.up) {
+                    scope.focus();
+                    root.right-clicked(self.mouse-x, self.mouse-y);
+                }
+            }
+            moved => { if (self.pressed) { root.place(self.mouse-x, self.mouse-y, true); } }
+            scroll-event(e) => {
+                if (root.content-h <= root.height) { return reject; }
+                root.viewport-y = Math.max(root.height - root.content-h, Math.min(0px, root.viewport-y + e.delta-y));
+                return accept;
+            }
+        }
+    }
+}

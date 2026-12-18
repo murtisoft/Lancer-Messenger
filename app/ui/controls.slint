@@ -1,0 +1,415 @@
+import { Theme } from "theme.slint";
+import { Icons } from "icons.slint";
+
+// Small reusable form controls for the settings panel (and the sidebar icon buttons).
+
+// Round-cornered icon button. `active` keeps a highlighted background (e.g. the settings panel is
+// open). `raw` shows the image as it is (already coloured, e.g. the emoji toggle icons): no colorize.
+export component IconButton inherits Rectangle {
+    in property <image> icon;
+    in property <bool> active: false;
+    in property <bool> raw: false;
+    in property <bool> enabled: true;   // false: no hover highlight, no clicks
+    callback clicked();
+
+    width: max(Theme.touch ? 44px : 26px, Icons.size-small + 4px);
+    height: max(Theme.touch ? 44px : 26px, Icons.size-small + 4px);
+    border-radius: Theme.radius-md;
+    background: root.active ? Theme.bg-selected : root.enabled && touch.has-hover ? Theme.bg-hover : transparent;
+
+    Image {
+        source: root.icon;
+        width: Icons.size-small;
+        height: Icons.size-small;
+        colorize: root.raw ? transparent : Theme.text-secondary;
+    }
+    touch := TouchArea { enabled: root.enabled; clicked => { root.clicked(); } }
+}
+
+// Vertical scrollbar, 10 px thick and always visible (the thumb fills the track when nothing scrolls).
+// Place it at the right edge next to a Flickable and bind it:
+//   Scrollbar { x: parent.width - self.width; height: flick.height; view: flick.height;
+//               content: flick.viewport-height; offset <=> flick.viewport-y; }
+// `offset` has the Flickable's sign: 0 at the top, down to -(content - view) at the bottom.
+export component Scrollbar inherits Rectangle {
+    in property <length> view;
+    in property <length> content;
+    in-out property <length> offset;
+
+    property <length> range: max(0px, root.content - root.view);
+    property <bool> scrollable: root.range > 0.5px && root.content > 0px;
+    property <length> thumb-len: root.scrollable ? max(28px, root.height * (root.view / root.content)) : root.height;
+    property <length> travel: max(0px, root.height - root.thumb-len);
+    property <length> thumb-pos: root.scrollable && root.range > 0px ? root.travel * (-root.offset / root.range) : 0px;
+
+    width: 10px;
+    background: Theme.bg-input.with-alpha(0.6);
+    border-radius: 5px;
+
+    Rectangle {
+        x: 1px;
+        y: max(0px, min(root.travel, root.thumb-pos));
+        width: parent.width - 2px;
+        height: root.thumb-len;
+        border-radius: 4px;
+        background: !root.scrollable ? Theme.text-muted.with-alpha(0.25)
+            : touch.pressed ? Theme.text-secondary
+            : touch.has-hover ? Theme.text-muted
+            : Theme.text-muted.with-alpha(0.6);
+    }
+    touch := TouchArea {
+        property <length> grab: 0px;
+        function drag-to() {
+            if (root.scrollable && root.travel > 0px) {
+                root.offset = -root.range * (max(0px, min(root.travel, self.mouse-y - self.grab)) / root.travel);
+            }
+        }
+        pointer-event(e) => {
+            if (e.button == PointerEventButton.left && e.kind == PointerEventKind.down) {
+                if (self.mouse-y >= root.thumb-pos && self.mouse-y <= root.thumb-pos + root.thumb-len) {
+                    self.grab = self.mouse-y - root.thumb-pos;     // grabbed the thumb
+                } else {
+                    self.grab = root.thumb-len / 2;                // clicked the track: centre the thumb there
+                    self.drag-to();
+                }
+            }
+        }
+        moved => { if (self.pressed) { self.drag-to(); } }
+        scroll-event(e) => {
+            if (root.scrollable) { root.offset = max(-root.range, min(0px, root.offset + e.delta-y)); }
+            return accept;
+        }
+    }
+}
+
+// Section heading: bold caps text with a rule underneath.
+export component SectionTitle inherits Rectangle {
+    in property <string> text;
+    height: 44px;
+    // A filled strip with an accent bar on the left; the gap above separates it from the section before.
+    Rectangle {
+        y: 12px;
+        height: parent.height - 12px;
+        background: Theme.bg-rail;
+        border-radius: Theme.radius-md;
+        clip: true;
+        Rectangle { x: 0; width: 4px; background: Theme.accent; }
+        Text {
+            x: 4px + Theme.space-md;
+            y: 0;
+            width: parent.width - self.x - Theme.space-md;
+            height: parent.height;
+            vertical-alignment: center;
+            text: root.text;
+            color: Theme.text-primary;
+            font-size: Theme.font-md;
+            font-weight: 700;
+            overflow: elide;
+        }
+    }
+}
+
+// Label above a control.
+export component FieldLabel inherits Text {
+    color: Theme.text-secondary;
+    font-size: Theme.font-sm;
+    height: 22px;
+    vertical-alignment: center;
+}
+
+export component Switch inherits Rectangle {
+    in-out property <bool> checked: false;
+    callback toggled(bool);
+
+    width: 44px;
+    height: Theme.touch ? 32px : 24px;
+    border-radius: self.height / 2;
+    background: root.checked ? Theme.accent : Theme.bg-input;
+    Rectangle {
+        width: parent.height - 6px;
+        height: parent.height - 6px;
+        y: 3px;
+        x: root.checked ? parent.width - self.width - 3px : 3px;
+        border-radius: self.height / 2;
+        background: Theme.knob;
+        animate x { duration: 100ms; }
+    }
+    TouchArea { clicked => { root.checked = !root.checked; root.toggled(root.checked); } }
+}
+
+// Drop-down list. `model` can change at any time (devices plugged / unplugged); Rust keeps `index`
+// valid. An out-of-range `index` shows `placeholder`.
+export component Dropdown inherits Rectangle {
+    in property <[string]> model;
+    in-out property <int> index: 0;
+    in property <string> placeholder: "";
+    callback selected(int);
+
+    property <length> row-h: Theme.touch ? 44px : 34px;
+    property <length> list-h: root.model.length * root.row-h + 8px;
+    property <bool> overflow: root.list-h > 230px;   // the popup list scrolls
+
+    height: Theme.touch ? 44px : 36px;
+    border-radius: Theme.radius-md;
+    background: touch.has-hover ? Theme.bg-hover : Theme.bg-input;
+
+    Text {
+        x: Theme.space-md;
+        width: parent.width - 2 * Theme.space-md - 18px;
+        height: parent.height;
+        vertical-alignment: center;
+        overflow: elide;
+        color: Theme.text-primary;
+        font-size: Theme.font-sm;
+        text: root.index >= 0 && root.index < root.model.length ? root.model[root.index] : root.placeholder;
+    }
+    Text {
+        x: parent.width - 22px;
+        height: parent.height;
+        vertical-alignment: center;
+        text: Icons.glyph-expanded;
+        color: Theme.text-muted;
+        font-size: Theme.font-sm;
+    }
+    touch := TouchArea { clicked => { popup.show(); } }
+
+    popup := PopupWindow {
+        close-policy: close-on-click-outside;   // a click on the scrollbar must not close it
+        x: 0;
+        y: root.height + 2px;
+        width: root.width;
+        height: min(230px, root.list-h);
+        Rectangle {
+            background: Theme.bg-rail;
+            border-radius: Theme.radius-md;
+            border-width: 1px;
+            border-color: Theme.border;
+            dd-flick := Flickable {
+                width: parent.width - (root.overflow ? 12px : 0px);
+                viewport-height: items.preferred-height;
+                items := VerticalLayout {
+                    padding: 4px;
+                    for item[i] in root.model: Rectangle {
+                        height: root.row-h;
+                        border-radius: Theme.radius-sm;
+                        background: i == root.index ? Theme.bg-selected : row-touch.has-hover ? Theme.bg-hover : transparent;
+                        Text {
+                            x: Theme.space-md;
+                            width: parent.width - 2 * Theme.space-md;
+                            height: parent.height;
+                            vertical-alignment: center;
+                            overflow: elide;
+                            text: item;
+                            color: Theme.text-primary;
+                            font-size: Theme.font-sm;
+                        }
+                        row-touch := TouchArea { clicked => { root.index = i; root.selected(i); popup.close(); } }
+                    }
+                }
+            }
+            if root.overflow: Scrollbar {
+                x: parent.width - self.width - 3px;
+                y: 4px;
+                height: parent.height - 8px;
+                view: dd-flick.height;
+                content: dd-flick.viewport-height;
+                offset <=> dd-flick.viewport-y;
+            }
+        }
+    }
+}
+
+// Microphone threshold: the track is split at the knob (left = below the threshold, gated).
+// `level` is the live input level and is drawn as a fill: grey while it is below the threshold,
+// green once it is above (that is when voice activity would transmit).
+export component ThresholdSlider inherits Rectangle {
+    in property <float> level: 0.0;
+    in-out property <float> threshold: 0.3;
+    in property <bool> enabled: true;
+    // What is drawn follows the activation mode (the settings page sets these):
+    in property <bool> show-knob: true;    // the threshold knob (and the lighter "silence" part left of it)
+    in property <bool> show-value: true;   // the value to the right of the slider
+    in property <bool> fill-green: false;  // the level fill is green (sending) instead of grey
+    in property <string> value-text: "";
+    callback threshold-changed(float);
+    callback released();
+
+    property <length> value-width: root.show-value ? 52px : 0px;
+
+    height: 28px;
+    opacity: root.enabled ? 1.0 : 0.4;
+
+    track := Rectangle {
+        x: 7px;
+        width: parent.width - 14px - root.value-width;
+        y: (parent.height - self.height) / 2;
+        height: 8px;
+        border-radius: 4px;
+        background: Theme.bg-input;
+        // left of the knob is a little lighter: that part is "silence"
+        if root.show-knob: Rectangle { x: 0; width: parent.width * root.threshold; border-radius: 4px; background: Theme.bg-selected; }
+        // live level
+        Rectangle {
+            x: 0;
+            width: parent.width * max(0.0, min(1.0, root.level));
+            border-radius: 4px;
+            background: root.fill-green ? Theme.status-online : Theme.text-muted;
+        }
+        // knob
+        if root.show-knob: Rectangle {
+            width: 14px;
+            height: 14px;
+            y: (parent.height - self.height) / 2;
+            x: parent.width * root.threshold - self.width / 2;
+            border-radius: 7px;
+            background: Theme.knob;
+        }
+    }
+    if root.show-value: Text {
+        x: parent.width - root.value-width + Theme.space-sm;
+        y: 0;
+        width: root.value-width - Theme.space-sm;
+        height: parent.height;
+        text: root.value-text;
+        color: Theme.text-primary;
+        font-size: Theme.font-sm;
+        vertical-alignment: center;
+    }
+    drag := TouchArea {
+        x: 0;   // (a child without x is centred: the knob then sat left of the cursor)
+        y: 0;
+        height: parent.height;
+        enabled: root.enabled && root.show-knob;
+        width: parent.width - root.value-width;
+        function update() {
+            root.threshold = max(0.0, min(1.0, (self.mouse-x - 7px) / (self.width - 14px)));
+            root.threshold-changed(root.threshold);
+        }
+        pointer-event(e) => {
+            if (e.button == PointerEventButton.left) {
+                if (e.kind == PointerEventKind.down) { self.update(); }
+                if (e.kind == PointerEventKind.up) { self.update(); root.released(); }
+            }
+        }
+        moved => { if (self.pressed) { self.update(); } }
+    }
+}
+
+// A small neutral text button (Clear, Default...).
+export component SmallButton inherits Rectangle {
+    in property <string> label;
+    in property <bool> enabled: true;
+    callback clicked();
+    width: 64px;
+    height: Theme.touch ? 44px : 34px;
+    border-radius: Theme.radius-md;
+    border-width: 1px;
+    border-color: Theme.border;
+    // `bg-hover` is all but the same colour as `bg-input`, so buttons brighten their own
+    background: touch.has-hover ? Theme.bg-input.brighter(25%) : Theme.bg-input;
+    Text { x: 0; y: 0; width: parent.width; height: parent.height; text: root.label; color: root.enabled ? Theme.text-primary : Theme.text-muted; font-size: Theme.font-sm; horizontal-alignment: center; vertical-alignment: center; }
+    touch := TouchArea { enabled: root.enabled; clicked => { root.clicked(); } }
+}
+
+// Key presses as text, the spelling of the keybinds (`Ctrl + Alt + Z`, `F5`, `Space`).
+export global KeyText {
+    // text of one pressed key, e.g. "F5"
+    pure public function name(t: string) -> string {
+        t == " " ? "Space"
+        : t == Key.Control ? "Ctrl" : t == Key.Alt ? "Alt" : t == Key.Shift ? "Shift" : t == Key.Meta ? "Meta"   // only seen on key release
+        : t == Key.Return ? "Enter"
+        : t == Key.Tab ? "Tab"
+        : t == Key.F1 ? "F1" : t == Key.F2 ? "F2" : t == Key.F3 ? "F3" : t == Key.F4 ? "F4"
+        : t == Key.F5 ? "F5" : t == Key.F6 ? "F6" : t == Key.F7 ? "F7" : t == Key.F8 ? "F8"
+        : t == Key.F9 ? "F9" : t == Key.F10 ? "F10" : t == Key.F11 ? "F11" : t == Key.F12 ? "F12"
+        : t.to-uppercase()
+    }
+    // the whole combination of a key event: modifiers (parts joined with " + ") and the key
+    pure public function chord(e: KeyEvent) -> string {
+        (e.modifiers.control ? "Ctrl + " : "") + (e.modifiers.alt ? "Alt + " : "") + (e.modifiers.shift ? "Shift + " : "") + KeyText.name(e.text)
+    }
+}
+
+// Click, then press the key (combination) to bind. Esc cancels, Backspace / Delete clears.
+export component KeyBox inherits Rectangle {
+    in-out property <string> key;
+    callback key-changed(string);
+
+    width: 180px;
+    height: Theme.touch ? 44px : 34px;
+    border-radius: Theme.radius-md;
+    border-width: 1px;
+    border-color: scope.has-focus ? Theme.accent : Theme.border;
+    background: Theme.bg-input;
+
+    Text {
+        x: 0;
+        y: 0;
+        width: parent.width;
+        height: parent.height;
+        text: scope.has-focus ? "Press a key..." : root.key == "" ? "Not set" : root.key;
+        color: scope.has-focus || root.key == "" ? Theme.text-muted : Theme.text-primary;
+        font-size: Theme.font-sm;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+    }
+    scope := FocusScope {
+        key-pressed(e) => {
+            if (e.text == Key.Escape) { self.clear-focus(); return accept; }
+            if (e.text == Key.Backspace || e.text == Key.Delete) {
+                root.key = "";
+                root.key-changed("");
+                self.clear-focus();
+                return accept;
+            }
+            // a modifier on its own: wait for the real key
+            if (e.text == Key.Control || e.text == Key.Shift || e.text == Key.Alt || e.text == Key.Meta) { return accept; }
+            root.key = KeyText.chord(e);
+            root.key-changed(root.key);
+            self.clear-focus();
+            accept
+        }
+    }
+    TouchArea { clicked => { scope.focus(); } }
+}
+
+// Right-click menu. Place it inside the element that was clicked, set `x`/`y` (relative to that
+// element), then call `show()`. `chosen(i)` gets the index of the clicked item; an item whose
+// `enabled-items` entry is false is greyed out and does nothing.
+export component ContextMenu inherits PopupWindow {
+    in property <[string]> items;
+    in property <[bool]> enabled-items;
+    callback chosen(int);
+
+    property <length> row-h: Theme.touch ? 44px : 28px;
+
+    width: 150px;
+    height: root.items.length * root.row-h + 8px;
+    Rectangle {
+        background: Theme.bg-rail;
+        border-radius: Theme.radius-md;
+        border-width: 1px;
+        border-color: Theme.border;
+        VerticalLayout {
+            padding: 4px;
+            for item[i] in root.items: Rectangle {
+                height: root.row-h;
+                border-radius: Theme.radius-sm;
+                background: root.enabled-items[i] && row-touch.has-hover ? Theme.bg-hover : transparent;
+                Text {
+                    x: Theme.space-md;
+                    width: parent.width - 2 * Theme.space-md;
+                    height: parent.height;
+                    vertical-alignment: center;
+                    text: item;
+                    color: root.enabled-items[i] ? Theme.text-primary : Theme.text-muted;
+                    font-size: Theme.font-sm;
+                }
+                row-touch := TouchArea {
+                    enabled: root.enabled-items[i];
+                    clicked => { root.chosen(i); }
+                }
+            }
+        }
+    }
+}

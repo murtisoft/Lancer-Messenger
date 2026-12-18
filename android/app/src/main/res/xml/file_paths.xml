@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Folders whose files may be handed to other apps (view intents through FileProvider). -->
+<paths>
+    <!-- received files: getExternalFilesDir(DIRECTORY_DOWNLOADS) is inside this folder -->
+    <external-files-path name="external_files" path="." />
+    <!-- files picked for sending are copied here -->
+    <cache-path name="cache" path="." />
+</paths>

@@ -1,0 +1,165 @@
+// One row of the chat log: a message, a system event or a day rule.
+import { Theme } from "theme.slint";
+import { ChatMessage, RowPlace, ChatLayout } from "types.slint";
+import { Avatar } from "avatar.slint";
+import { FileCard } from "file-card.slint";
+import { Icons } from "icons.slint";
+
+// One delivery tick: 1 grey tick, 2 red cross, 3 yellow question mark, 4 grey hourglass (waiting for the peer; U+29D7, a text glyph, not the emoji).
+component DeliveryTick inherits Text {
+    in property <int> code;
+    vertical-alignment: bottom;
+    horizontal-alignment: center;
+    width: 10px;   // two ticks side by side (20px); `MessageItem.tick-over` relies on it
+    font-size: Theme.font-xs;
+    text: root.code == 1 ? Icons.glyph-delivered : root.code == 2 ? Icons.glyph-failed : root.code == 4 ? "\u{29D7}" : Icons.glyph-unknown;
+    color: root.code == 1 || root.code == 4 ? Theme.text-muted : root.code == 2 ? Theme.danger : Theme.status-away;
+}
+
+// Text is drawn by Rust (`chat_text/`) and everything is placed by `place`; keep sizes in step with `view.rs`.
+export component MessageItem inherits Rectangle {
+    in property <ChatMessage> msg;
+    in property <RowPlace> place;
+    in property <bool> text-hover;   // the pointer is on this row's text, in the layer above the list
+    callback file-accept(string);
+    callback file-decline(string);
+    callback file-cancel(string);
+    callback open-link(string);   // what the OS should open
+    callback file-open(string);
+    callback file-show(string);
+    // pointer events for the context menu: event, window x, window y, link target ("" = not on a link)
+    callback context-pointer(PointerEvent, length, length, string);
+    in property <bool> held;   // the press became a long press: its release is not a click
+    property <int> over-link: -1;
+    property <bool> lit: hover.has-hover || root.over-link >= 0 || root.text-hover;
+    // Which delivery tick the pointer is on (0 none, 1 the first, 2 the second): the ticks are two 10px boxes at the bottom right.
+    property <int> tick-over: root.msg.delivery == 0 || !hover.has-hover || hover.mouse-y < root.height - 20px || hover.mouse-x < root.width - 20px ? 0
+        : hover.mouse-x >= root.width - 10px ? (root.msg.delivery2 != 0 ? 2 : 1)
+        : (root.msg.delivery2 != 0 ? 1 : 0);
+    property <string> tick-tip: root.tick-over == 2
+        ? (root.msg.delivery2 == 1 ? "Received" : root.msg.delivery2 == 2 ? "Delivery failed" : "No answer yet")
+        : root.tick-over == 1
+        ? (root.msg.delivery == 1 ? "Sent" : root.msg.delivery == 2 ? "Not sent: they could not be reached" : root.msg.delivery == 4 ? "Waiting for them to come online" : "No answer yet")
+        : "";
+    // Message rows and events light up under the pointer (the time of an event shows at the left edge then); day rules do not.
+    background: !root.msg.is-day && root.lit ? Theme.bg-hover.with-alpha(0.45) : transparent;
+    hover := TouchArea {
+        pointer-event(e) => { root.context-pointer(e, self.absolute-position.x + self.mouse-x, self.absolute-position.y + self.mouse-y, ""); }
+    }
+    if root.msg.is-day: HorizontalLayout {
+        x: 0;
+        y: Theme.space-sm;
+        width: parent.width;
+        height: 15px;
+        spacing: Theme.space-md;
+        VerticalLayout { horizontal-stretch: 1; alignment: center; Rectangle { height: 1px; background: Theme.border; } }
+        Text { text: root.msg.text; color: Theme.text-muted; font-size: Theme.font-xs; font-weight: 700; vertical-alignment: center; }
+        VerticalLayout { horizontal-stretch: 1; alignment: center; Rectangle { height: 1px; background: Theme.border; } }
+    }
+    if !root.msg.is-system && !root.msg.is-day && !root.msg.stacked: Avatar {
+        x: 0;
+        y: Theme.space-sm + 2px;
+        initial: root.msg.initial;
+        tint: root.msg.tint;
+        picture: root.msg.avatar;
+        size: Theme.avatar-lg;
+        ring: Theme.bg-chat;
+    }
+    for m in root.place.marks: Rectangle {
+        x: m.x;
+        y: m.y;
+        width: m.w;
+        height: m.h;
+        background: Theme.accent;
+    }
+    for b in root.place.blocks: Image {
+        x: b.x;
+        y: b.y;
+        width: b.w;
+        height: b.h;
+        source: b.img;
+        image-fit: fill;
+        visible: !b.gutter || root.lit || root.place.marks.length > 0;
+    }
+    // Links of the text (`links.rs`): the OS opens them.
+    for b[i] in root.place.blocks: TouchArea {
+        x: b.x;
+        y: b.y;
+        width: b.link >= 0 ? b.w : 0px;
+        height: b.link >= 0 ? b.h : 0px;
+        mouse-cursor: MouseCursor.pointer;
+        changed has-hover => {
+            if (self.has-hover) { root.over-link = i; }
+            else if (root.over-link == i) { root.over-link = -1; }
+        }
+        pointer-event(e) => { root.context-pointer(e, self.absolute-position.x + self.mouse-x, self.absolute-position.y + self.mouse-y, root.msg.link-targets[b.link]); }
+        clicked => { if (!root.held) { root.open-link(root.msg.link-targets[b.link]); } }
+    }
+    if root.msg.is-rule: Rectangle {
+        x: root.place.body-x;
+        y: root.place.body-y + 4px;
+        width: root.width - self.x - (root.msg.delivery != 0 ? 12px + Theme.space-md : 0px);
+        height: 1px;
+        background: Theme.text-muted.with-alpha(0.5);
+    }
+    if root.msg.is-file: FileCard {
+        x: root.place.body-x;
+        y: root.place.body-y;
+        width: Math.min(self.fit-width, root.width - self.x - (root.msg.delivery != 0 ? 12px + Theme.space-md : 0px));
+        init => { ChatLayout.card-height(root.msg.file-id, self.height); }
+        changed height => { ChatLayout.card-height(root.msg.file-id, self.height); }
+        name: root.msg.file-name;
+        size: root.msg.file-size;
+        status: root.msg.file-status;
+        percent: root.msg.file-percent;
+        failed: root.msg.file-failed;
+        offer: root.msg.file-offer;
+        cancellable: root.msg.file-cancel;
+        details: root.msg.file-details;
+        preview: root.msg.file-preview;
+        done: root.msg.file-done;
+        open => { root.file-open(root.msg.file-id); }
+        show => { root.file-show(root.msg.file-id); }
+        cancel => { root.file-cancel(root.msg.file-id); }
+        accept => { root.file-accept(root.msg.file-id); }
+        decline => { root.file-decline(root.msg.file-id); }
+    }
+    if root.msg.delivery != 0: HorizontalLayout {
+        x: root.width - 20px;
+        y: 0;
+        width: 20px;
+        height: root.height - 2px;
+        alignment: end;
+        DeliveryTick { code: root.msg.delivery; }
+        if root.msg.delivery2 != 0: DeliveryTick { code: root.msg.delivery2; }
+    }
+    if root.tick-over != 0: Rectangle {
+        width: tip.preferred-width + 2 * Theme.space-sm;
+        height: tip.preferred-height + 6px;
+        x: root.width - 20px - self.width - 4px;
+        y: root.height - 2px - self.height;   // beside the ticks, which sit at the bottom of the row
+        background: Theme.bg-rail;
+        border-radius: Theme.radius-sm;
+        border-width: 1px;
+        border-color: Theme.border;
+        tip := Text {
+            x: Theme.space-sm;
+            text: root.tick-tip;
+            color: Theme.text-secondary;
+            font-size: Theme.font-xs;
+            vertical-alignment: center;
+        }
+    }
+    // Events show their time at the left edge while hovered, like the gutter time of stacked messages.
+    if root.msg.is-system && (root.lit || Theme.touch): Text {
+        x: 0;
+        y: 0;
+        width: Theme.avatar-lg;
+        height: parent.height;
+        text: root.msg.time;
+        color: Theme.text-muted;
+        font-size: Theme.font-xs;
+        horizontal-alignment: right;
+        vertical-alignment: center;
+    }
+}

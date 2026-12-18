@@ -1,0 +1,71 @@
+import { Theme } from "theme.slint";
+import { Avatar } from "avatar.slint";
+import { CallTile } from "types.slint";
+
+// The picture part of every call, audio or video, 1:1 or group chat: one tile per participant (us
+// included), up to 8, laid out 1 x 2, 2 x 2, then 2 rows x 4 columns (on a narrow screen, under
+// 480px: 1 column for one tile, else 2 columns x up to 4 rows). A tile shows the person's video
+// while they send one and their avatar otherwise. Rust fills `tiles` (see `calls.rs`).
+export component CallGrid inherits Rectangle {
+    in property <[CallTile]> tiles;
+
+    property <int> count: root.tiles.length;
+    property <bool> narrow: root.width < 480px;
+    property <float> cols: root.narrow ? (root.count <= 1 ? 1 : 2) : root.count <= 2 ? Math.max(root.count, 1) : root.count <= 4 ? 2 : 4;
+    property <float> rows: Math.max(Math.ceil(root.count / root.cols), 1);
+    property <length> gap: 2px;
+    // A height that suits the tile count: parents can use `height: grid.wanted-height`.
+    out property <length> wanted-height: root.rows * 150px;
+
+    background: Theme.bg-rail;
+    clip: true;
+
+    for tile[i] in root.tiles: Rectangle {
+        // whole pixels only: text on a fractional position comes out warped
+        width: Math.floor(root.width / root.cols / 1px) * 1px;
+        height: Math.floor(root.height / root.rows / 1px) * 1px;
+        x: Math.mod(i, root.cols) * self.width;
+        y: Math.floor(i / root.cols) * self.height;
+
+        Rectangle {
+            x: root.gap;
+            y: root.gap;
+            width: parent.width - 2 * root.gap;
+            height: parent.height - 2 * root.gap;
+            border-radius: Theme.radius-md;
+            background: Theme.bg-sidebar;
+            clip: true;
+
+            if tile.has-frame: Image {
+                source: tile.frame;
+                image-fit: contain;
+                width: parent.width;
+                height: parent.height;
+            }
+            if !tile.has-frame: Avatar {
+                picture: tile.avatar;
+                initial: tile.initial;
+                tint: tile.tint;
+                size: Math.max(Math.floor(Math.min(parent.width, parent.height) / 1px * 0.45) * 1px, 32px);
+                ring: Theme.bg-sidebar;
+                x: Math.floor((parent.width - self.width) / 2px) * 1px;
+                y: Math.floor((parent.height - self.height) / 2px) * 1px - 8px;
+            }
+            Rectangle {
+                x: Theme.space-sm;
+                y: parent.height - self.height - Theme.space-sm;
+                width: Math.ceil(label.preferred-width / 1px) * 1px + 2 * Theme.space-sm;
+                height: Math.ceil(label.preferred-height / 1px) * 1px + Theme.space-xs;
+                border-radius: Theme.radius-md;
+                background: Theme.scrim;
+                label := Text {
+                    text: tile.name;
+                    color: Theme.text-on-accent;
+                    font-size: Theme.font-sm;
+                    x: Theme.space-sm;
+                    y: Theme.space-xs / 2;
+                }
+            }
+        }
+    }
+}

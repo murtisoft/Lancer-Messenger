@@ -1,0 +1,85 @@
+// Lancer design tokens. Discord-like layout, but greys are lighter than a typical dark theme.
+// Use these everywhere instead of literal colors/sizes.
+
+import { UserStatus } from "types.slint";
+
+export global Theme {
+    // ---- surfaces (darkest -> lightest) ----
+    out property <color> bg-rail: #2f3136;      // far-left strip, title bars
+    out property <color> bg-sidebar: #36393f;   // user/group list
+    out property <color> bg-chat: #40444b;      // message area
+    out property <color> bg-input: #4a4e57;     // text boxes
+    out property <color> bg-hover: #4b4f58;     // list row under the pointer
+    out property <color> bg-selected: #565b65;  // selected list row
+    out property <color> border: #2b2e33;
+    out property <color> scrim: #000000a0;      // dimmed backdrop of modal dialogs, label plates on video
+
+    // ---- text ----
+    out property <color> text-primary: #f2f3f5;
+    out property <color> text-secondary: #c4c9d0;
+    out property <color> text-muted: #959ba5;
+    out property <color> text-on-accent: #ffffff;
+    out property <color> knob: #ffffff;           // thumb of switches and sliders
+    out property <color> video-bg: #000000;     // behind video and the camera preview
+
+    // ---- accent / feedback ----
+    out property <color> accent: #5865f2;
+    out property <color> accent-hover: #6b77f5;
+    out property <color> danger: #ed4245;
+    out property <color> unread-badge: #ed4245;
+
+    // ---- user status dots ----
+    out property <color> status-online: #3ba55d;
+    out property <color> status-busy: #ed4245;
+    out property <color> status-away: #faa81a;
+    out property <color> status-stealth: #80848e;   // also used for "offline"
+
+    // ---- type scale ----
+    out property <length> font-xs: 11px;
+    out property <length> font-sm: 13px;
+    out property <length> font-md: 15px;
+    out property <length> font-lg: 18px;
+    out property <length> font-xl: 24px;
+
+    // ---- spacing ----
+    out property <length> space-xs: 4px;
+    out property <length> space-sm: 8px;
+    out property <length> space-md: 12px;
+    out property <length> space-lg: 16px;
+    out property <length> space-xl: 24px;
+
+    // ---- corner radii ----
+    out property <length> radius-sm: 4px;
+    out property <length> radius-md: 8px;
+    out property <length> radius-lg: 12px;
+    out property <length> radius-round: 999px;
+
+    // ---- fixed sizes ----
+    // Set by `MainWindow`: true on touch screens (Android or a narrow window), where buttons are at least 44px.
+    in-out property <bool> touch: false;
+    out property <length> sidebar-width: 260px;
+    out property <length> header-height: 48px;
+    out property <length> row-height: 48px;
+    out property <length> category-height: row-height / 2;   // category headers are half a row
+    out property <length> indent: 16px;                     // members are indented under their category
+    out property <length> input-height: 44px;
+    out property <length> avatar-lg: 40px;
+    out property <length> avatar-md: 32px;
+    out property <length> avatar-sm: 24px;
+    out property <length> status-dot: 12px;
+
+    // ---- helpers ----
+    pure public function status-color(s: UserStatus) -> color {
+        s == UserStatus.online ? status-online
+        : s == UserStatus.busy ? status-busy
+        : s == UserStatus.away ? status-away
+        : status-stealth
+    }
+
+    pure public function status-text(s: UserStatus) -> string {
+        s == UserStatus.online ? "Online"
+        : s == UserStatus.busy ? "Busy"
+        : s == UserStatus.away ? "Away"
+        : "Stealth"
+    }
+}

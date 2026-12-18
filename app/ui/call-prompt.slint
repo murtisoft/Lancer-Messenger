@@ -1,0 +1,54 @@
+import { Theme } from "theme.slint";
+import { Avatar } from "avatar.slint";
+
+// Ringing prompt in the call frame of the chat the call belongs to (it pushes the chat down; nothing
+// else in the window is covered). `incoming`: someone calls us (Accept / Decline); otherwise we are
+// calling them ("Calling...", only Cancel). Rust shows and hides it.
+export component CallPrompt inherits Rectangle {
+    in property <bool> incoming: true;
+    in property <bool> video: false;
+    in property <string> name;
+    in property <string> initial;
+    in property <color> tint: Theme.accent;
+    in property <image> picture;
+    callback accept();
+    callback decline();   // also "cancel" for an outgoing call
+
+    height: 64px;
+    background: Theme.bg-sidebar;
+    Rectangle { y: parent.height - 1px; height: 1px; background: Theme.border; }
+
+    HorizontalLayout {
+        padding: Theme.space-md;
+        spacing: Theme.space-md;
+        VerticalLayout {
+            alignment: center;
+            Avatar { picture: root.picture; initial: root.initial; tint: root.tint; size: 40px; ring: Theme.bg-sidebar; }
+        }
+        VerticalLayout {
+            horizontal-stretch: 1;
+            alignment: center;
+            Text { text: root.name; color: Theme.text-primary; font-size: Theme.font-md; font-weight: 700; overflow: elide; }
+            Text {
+                text: root.incoming ? (root.video ? "Incoming video call" : "Incoming voice call") : "Calling...";
+                color: Theme.text-secondary;
+                font-size: Theme.font-sm;
+                overflow: elide;
+            }
+        }
+        Rectangle {
+            width: 96px;
+            border-radius: Theme.radius-md;
+            background: decline-touch.has-hover ? Theme.danger.brighter(0.2) : Theme.danger;
+            Text { text: root.incoming ? "Decline" : "Cancel"; color: Theme.text-on-accent; font-size: Theme.font-md; font-weight: 700; horizontal-alignment: center; vertical-alignment: center; }
+            decline-touch := TouchArea { clicked => { root.decline(); } }
+        }
+        if root.incoming: Rectangle {
+            width: 96px;
+            border-radius: Theme.radius-md;
+            background: accept-touch.has-hover ? Theme.status-online.brighter(0.2) : Theme.status-online;
+            Text { text: "Accept"; color: Theme.text-on-accent; font-size: Theme.font-md; font-weight: 700; horizontal-alignment: center; vertical-alignment: center; }
+            accept-touch := TouchArea { clicked => { root.accept(); } }
+        }
+    }
+}

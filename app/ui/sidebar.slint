@@ -1,0 +1,309 @@
+import { Theme } from "theme.slint";
+import { ChatRow, ListEntry, UserStatus } from "types.slint";
+import { Avatar } from "avatar.slint";
+import { IconButton, Scrollbar } from "controls.slint";
+import { Icons } from "icons.slint";
+
+component ChatRowItem inherits Rectangle {
+    in property <ChatRow> item;
+    in property <bool> selected;
+    callback clicked();
+
+    height: Theme.row-height;
+    border-radius: Theme.radius-md;
+    background: root.selected ? Theme.bg-selected : touch.has-hover ? Theme.bg-hover : transparent;
+
+    HorizontalLayout {
+        padding-left: Theme.space-sm + Theme.indent;
+        padding-right: Theme.space-sm;
+        spacing: Theme.space-md;
+
+        VerticalLayout {
+            alignment: center;
+            Avatar {
+                initial: root.item.is-group-chat ? "#" : root.item.initial;
+                tint: root.item.tint;
+                picture: root.item.avatar;
+                show-status: !root.item.is-group-chat;
+                status: root.item.status;
+                // the dot's outline matches the row, also while the row is transparent
+                ring: root.selected ? Theme.bg-selected : touch.has-hover ? Theme.bg-hover : Theme.bg-sidebar;
+            }
+        }
+        VerticalLayout {
+            alignment: center;
+            Text {
+                text: root.item.name;
+                color: Theme.text-primary;
+                font-size: Theme.font-md;
+                overflow: elide;
+            }
+            Text {
+                text: root.item.detail;
+                color: Theme.text-muted;
+                font-size: Theme.font-sm;
+                overflow: elide;
+            }
+        }
+        if root.item.unread > 0: VerticalLayout {
+            alignment: center;
+            Rectangle {
+                width: 22px;
+                height: 22px;
+                border-radius: Theme.radius-round;
+                background: Theme.unread-badge;
+                Text {
+                    text: root.item.unread;
+                    color: Theme.text-on-accent;
+                    font-size: Theme.font-xs;
+                    font-weight: 700;
+                    horizontal-alignment: center;
+                    vertical-alignment: center;
+                }
+            }
+        }
+    }
+
+    touch := TouchArea {
+        clicked => { root.clicked(); }
+    }
+}
+
+component CategoryHeader inherits Rectangle {
+    in property <ListEntry> entry;
+    callback toggled();
+
+    height: (Theme.touch ? Theme.row-height : Theme.category-height);   // a full row on touch screens
+    border-radius: Theme.radius-sm;
+    background: touch.has-hover ? Theme.bg-hover : transparent;
+
+    HorizontalLayout {
+        padding-left: Theme.space-sm;
+        padding-right: Theme.space-sm;
+        spacing: Theme.space-xs;
+        alignment: start;
+        Text {
+            text: root.entry.collapsed ? Icons.glyph-collapsed : Icons.glyph-expanded;
+            color: Theme.text-muted;
+            font-size: Theme.font-xs;
+            vertical-alignment: center;
+        }
+        Text {
+            text: root.entry.header.to-uppercase();
+            color: Theme.text-muted;
+            font-size: Theme.font-xs;
+            font-weight: 700;
+            vertical-alignment: center;
+            overflow: elide;
+        }
+        Text {
+            text: root.entry.count;
+            color: Theme.text-muted;
+            font-size: Theme.font-xs;
+            vertical-alignment: center;
+        }
+    }
+
+    touch := TouchArea {
+        clicked => { root.toggled(); }
+    }
+}
+
+export component Sidebar inherits Rectangle {
+    in property <[ListEntry]> entries;
+    in-out property <int> selected: 0;
+    in property <string> my-name;
+    in property <string> my-initial;
+    in property <color> my-tint: Theme.accent;
+    in property <image> my-avatar;
+    in property <UserStatus> my-status: UserStatus.online;
+    callback chat-selected(int);
+    callback category-toggled(string);
+    callback new-group-chat();
+    in property <bool> settings-open: false;
+    in property <bool> call-active: false;
+    in property <bool> android: false;   // no camera on Android yet: its toggle is hidden
+    in property <bool> testing: false;   // a mic level test or a camera preview is running
+    in-out property <bool> mic-off: false;
+    in-out property <bool> speaker-off: false;
+    in-out property <bool> camera-off: false;
+    callback mic-off-changed(bool);
+    callback speaker-off-changed(bool);
+    callback camera-off-changed(bool);
+    callback open-settings();
+    // 0 on, 1 off, 2 disabled (nothing to use them for): `toggle.rs`
+    property <int> mic-state: Icons.toggle-state(root.mic-off, root.call-active, root.settings-open, root.testing);
+    property <int> speaker-state: Icons.toggle-state(root.speaker-off, root.call-active, root.settings-open, root.testing);
+    property <int> camera-state: Icons.toggle-state(root.camera-off, root.call-active, root.settings-open, root.testing);
+
+    // own status panel height: the 44 px touch buttons need 60 px with the padding
+    property <length> panel-h: Theme.touch ? 60px : 56px;
+
+    background: Theme.bg-sidebar;
+
+    // header (explicit geometry: header on top, status panel pinned to the bottom)
+    Rectangle {
+        x: 0;
+        y: 0;
+        width: parent.width;
+        height: Theme.header-height;
+        Text {
+            x: Theme.space-lg;
+            y: 0;
+            height: parent.height;
+            text: "Local Network";
+            color: Theme.text-primary;
+            font-size: Theme.font-lg;
+            font-weight: 700;
+            vertical-alignment: center;
+        }
+        // "+" : new group chat
+        Rectangle {
+            x: parent.width - self.width - Theme.space-md;
+            y: (parent.height - self.height) / 2;
+            width: Theme.touch ? 44px : 28px;
+            height: Theme.touch ? 44px : 28px;
+            border-radius: Theme.radius-md;
+            background: add-touch.has-hover ? Theme.bg-hover : transparent;
+            Text { text: "+"; color: Theme.text-primary; font-size: Theme.font-lg; font-weight: 700; horizontal-alignment: center; vertical-alignment: center; }
+            add-touch := TouchArea { clicked => { root.new-group-chat(); } }
+        }
+        Rectangle {
+            y: parent.height - 1px;
+            height: 1px;
+            background: Theme.border;
+        }
+    }
+
+    // empty list
+    if root.entries.length == 0: Text {
+        x: Theme.space-sm;
+        y: Theme.header-height + Theme.space-sm;
+        width: parent.width - 12px - 2 * Theme.space-sm;
+        height: Theme.row-height;
+        text: "No one is online right now.";
+        color: Theme.text-muted;
+        font-size: Theme.font-md;
+        wrap: word-wrap;
+        vertical-alignment: top;
+    }
+
+    // chat list
+    list-flick := Flickable {
+        x: 0;
+        y: Theme.header-height;
+        width: parent.width - 12px;     // the scrollbar sits in the rest
+        height: parent.height - Theme.header-height - root.panel-h;
+        viewport-height: list.preferred-height;
+        list := VerticalLayout {
+            padding: Theme.space-sm;
+            spacing: 2px;
+            for e[i] in root.entries: Rectangle {
+                height: e.is-header ? (Theme.touch ? Theme.row-height : Theme.category-height) : Theme.row-height;
+                if e.is-header: CategoryHeader {
+                    width: parent.width;
+                    height: parent.height;
+                    entry: e;
+                    toggled => { root.category-toggled(e.key); }
+                }
+                if !e.is-header: ChatRowItem {
+                    width: parent.width;
+                    height: parent.height;
+                    item: e.row;
+                    selected: i == root.selected;
+                    clicked => {
+                        root.selected = i;
+                        root.chat-selected(i);
+                    }
+                }
+            }
+        }
+    }
+
+    // only while the list is taller than the space it has
+    if list-flick.viewport-height > list-flick.height + 0.5px: Scrollbar {
+        x: parent.width - self.width - 2px;
+        y: Theme.header-height;
+        height: list-flick.height;
+        view: list-flick.height;
+        content: list-flick.viewport-height;
+        offset <=> list-flick.viewport-y;
+    }
+
+    // own status panel
+    Rectangle {
+        x: 0;
+        y: parent.height - self.height;
+        width: parent.width;
+        height: root.panel-h;
+        background: Theme.bg-rail;
+        HorizontalLayout {
+            padding: Theme.space-sm;
+            spacing: Theme.space-sm;
+            VerticalLayout {
+                alignment: center;
+                Avatar {
+                    initial: root.my-initial;
+                    tint: root.my-tint;
+                    picture: root.my-avatar;
+                    size: Theme.avatar-md;
+                    show-status: true;
+                    status: root.my-status;
+                    ring: Theme.bg-rail;
+                }
+            }
+            VerticalLayout {
+                horizontal-stretch: 1;
+                alignment: center;
+                Text { text: root.my-name; color: Theme.text-primary; font-size: Theme.font-sm; font-weight: 700; overflow: elide; }
+                Text { text: Theme.status-text(root.my-status); color: Theme.text-muted; font-size: Theme.font-xs; }
+            }
+            // microphone, speaker, camera (toggles) and settings
+            VerticalLayout {
+                alignment: center;
+                HorizontalLayout {
+                    spacing: 2px;
+                    IconButton {
+                        icon: root.mic-state == 2 ? Icons.mic-disabled : root.mic-state == 1 ? Icons.mic-off : Icons.mic-on;
+                        raw: true;
+                        enabled: root.mic-state != 2;
+                        clicked => {
+                            if (Icons.toggle-next(root.mic-off, root.call-active, root.settings-open, root.testing) != root.mic-off) {
+                                root.mic-off = !root.mic-off;
+                                root.mic-off-changed(root.mic-off);
+                            }
+                        }
+                    }
+                    IconButton {
+                        icon: root.speaker-state == 2 ? Icons.speaker-disabled : root.speaker-state == 1 ? Icons.speaker-off : Icons.speaker-on;
+                        raw: true;
+                        enabled: root.speaker-state != 2;
+                        clicked => {
+                            if (Icons.toggle-next(root.speaker-off, root.call-active, root.settings-open, root.testing) != root.speaker-off) {
+                                root.speaker-off = !root.speaker-off;
+                                root.speaker-off-changed(root.speaker-off);
+                            }
+                        }
+                    }
+                    if !root.android : IconButton {
+                        icon: root.camera-state == 2 ? Icons.camera-disabled : root.camera-state == 1 ? Icons.camera-off : Icons.camera-on;
+                        raw: true;
+                        enabled: root.camera-state != 2;
+                        clicked => {
+                            if (Icons.toggle-next(root.camera-off, root.call-active, root.settings-open, root.testing) != root.camera-off) {
+                                root.camera-off = !root.camera-off;
+                                root.camera-off-changed(root.camera-off);
+                            }
+                        }
+                    }
+                    IconButton {
+                        icon: Icons.settings;
+                        raw: true;
+                        active: root.settings-open;
+                        clicked => { root.open-settings(); }
+                    }
+                }
+            }
+        }
+    }
+}

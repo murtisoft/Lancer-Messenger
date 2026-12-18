@@ -1,0 +1,60 @@
+[package]
+name = "lancer"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+# plain lib: no lancer.dll on desktop. Android builds `liblancer.so` with `cargo rustc --crate-type cdylib` (android/build.sh)
+[lib]
+crate-type = ["lib"]
+
+[dependencies]
+lancer-core = { path = "../core" }
+slint = "1"
+anyhow.workspace = true
+chrono.workspace = true
+uuid.workspace = true
+fs2 = "0.4"
+rodio = { version = "0.19", default-features = false, features = ["wav", "mp3", "vorbis", "flac"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+whoami.workspace = true
+fontdb = "0.23"
+fontdue = "0.9"
+# colour emoji (9.13): fontconfig off (no system library needed)
+cosmic-text = { version = "0.14", default-features = false, features = ["std", "swash"] }
+unicode-segmentation = "1"
+emojis = "0.6"
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp"] }
+tokio.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
+
+[build-dependencies]
+slint-build = "1"
+
+[dev-dependencies]
+slint = { version = "1", features = ["renderer-software"] }
+# only for the one-off `to_webp` example (SVG -> WebP); no text, no embedded images
+resvg = { version = "0.45", default-features = false }
+
+[target.'cfg(not(target_os = "android"))'.dependencies]
+# window events (file drops, 12.3.1); the feature is added to the `slint` dependency above
+slint = { version = "1", features = ["unstable-winit-030"] }
+tray-icon = "0.21"
+global-hotkey = "0.7"
+notify-rust = "4"
+arboard = "3.6"
+# open files, folders and addresses with the OS default (ShellExecuteW on Windows, `open` on macOS, xdg-open on Linux)
+open = "5"
+rfd = { version = "0.15", default-features = false, features = ["xdg-portal", "tokio"] }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+gtk = "0.18"
+
+# Android: Slint runs on the android-activity backend; `android_main` in `lib.rs` is the entry point (11.1.1)
+[target.'cfg(target_os = "android")'.dependencies]
+slint = { version = "1", features = ["backend-android-activity-06"] }
+jni = "0.21"
+ndk-context = "0.1"

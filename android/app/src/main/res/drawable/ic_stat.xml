@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Notification icon: Android draws it in one colour, so only the shape matters (a speech bubble). -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp"
+    android:height="24dp"
+    android:viewportWidth="24"
+    android:viewportHeight="24">
+    <path
+        android:fillColor="#ffffff"
+        android:pathData="M5,4h14a2,2 0 0 1 2,2v9a2,2 0 0 1 -2,2h-9l-5,4v-4a2,2 0 0 1 -2,-2v-9a2,2 0 0 1 2,-2z" />
+</vector>

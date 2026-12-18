@@ -1,0 +1,112 @@
+import { Icons } from "icons.slint";
+import { Theme } from "theme.slint";
+
+// A small button of the card: the accent colour when `primary`, grey otherwise. Set `width`/`height` where used.
+component CardButton inherits Rectangle {
+    in property <string> label;
+    in property <bool> primary: false;
+    callback clicked();
+
+    border-radius: Theme.radius-md;
+    background: touch.has-hover ? (root.primary ? Theme.accent-hover : Theme.bg-hover) : (root.primary ? Theme.accent : Theme.bg-selected);
+    Text {
+        x: 0;
+        y: 0;
+        width: parent.width;
+        height: parent.height;
+        text: root.label;
+        color: root.primary ? Theme.text-on-accent : Theme.text-primary;
+        font-size: Theme.font-sm;
+        font-weight: root.primary ? 700 : 400;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+    }
+    touch := TouchArea { clicked => { root.clicked(); } }
+}
+
+// A file transfer shown inside the message list: name, "size · status", and a progress bar while
+// the transfer is running (percent < 0 hides the bar).
+export component FileCard inherits Rectangle {
+    in property <string> name;
+    in property <string> size;
+    in property <string> status;
+    in property <int> percent: -1;
+    in property <bool> failed;
+    in property <bool> offer;   // show Accept / Decline
+    in property <bool> cancellable;   // show Cancel
+    in property <bool> done;          // finished and the file is known: Open / Show in folder
+    in property <image> preview;      // picture of the file (up to 100 px, shown at its own size); empty = none
+    in property <string> details;     // per-person lines (group chat sends); a click on the card shows them
+    property <bool> expanded: false;
+    callback cancel();
+    callback accept();
+    callback decline();
+    callback open();    // the finished file, with the OS
+    callback show();    // the finished file, in its folder
+
+    preferred-width: 320px;
+    max-width: 360px;
+    height: row.preferred-height;
+    // the width the contents ask for, within the card's limits (the chat log places cards itself)
+    out property <length> fit-width: Math.min(360px, Math.max(320px, row.preferred-width));
+    background: Theme.bg-input;
+    border-radius: Theme.radius-md;
+    border-width: 1px;
+    border-color: Theme.border;
+
+    TouchArea { enabled: root.details != ""; clicked => { root.expanded = !root.expanded; } }
+
+    row := HorizontalLayout {
+        padding: Theme.space-md;
+        spacing: Theme.space-md;
+        // The picture of the file: its preview, else the emoji icon; a click opens the finished file.
+        Rectangle {
+            width: root.preview.width > 0 ? root.preview.width * 1px : Icons.file.width > 0 ? Icons.size-file : 34px;
+            height: root.preview.width > 0 ? root.preview.height * 1px : Icons.file.width > 0 ? Icons.size-file : 34px;
+            horizontal-stretch: 0;
+            vertical-stretch: 0;
+            if root.preview.width > 0: Image { source: root.preview; width: parent.width; height: parent.height; }
+            if root.preview.width == 0 && Icons.file.width > 0: Image { source: Icons.file; width: parent.width; height: parent.height; }
+            if root.preview.width == 0 && Icons.file.width == 0: Text { text: Icons.glyph-file; width: parent.width; height: parent.height; font-size: 28px; horizontal-alignment: center; vertical-alignment: center; }
+            TouchArea {
+                enabled: root.done;
+                mouse-cursor: root.done ? MouseCursor.pointer : MouseCursor.default;
+                clicked => { root.open(); }
+            }
+        }
+        VerticalLayout {
+            spacing: 4px;
+            Text { text: root.name; color: Theme.text-primary; font-size: Theme.font-md; font-weight: 700; overflow: elide; }
+            Text {
+                text: root.size + "  ·  " + root.status;
+                color: root.failed ? Theme.danger : Theme.text-secondary;
+                font-size: Theme.font-sm;
+                wrap: word-wrap;
+            }
+            if root.offer: HorizontalLayout {
+                spacing: Theme.space-sm;
+                alignment: start;
+                CardButton { width: 80px; height: 30px; label: "Accept"; primary: true; clicked => { root.accept(); } }
+                CardButton { width: 80px; height: 30px; label: "Decline"; clicked => { root.decline(); } }
+            }
+            if root.done: HorizontalLayout {
+                spacing: Theme.space-sm;
+                alignment: start;
+                CardButton { width: 70px; height: 30px; label: "Open"; primary: true; clicked => { root.open(); } }
+                CardButton { width: 120px; height: 30px; label: "Show in folder"; clicked => { root.show(); } }
+            }
+            if root.cancellable: HorizontalLayout {
+                alignment: start;
+                CardButton { width: 80px; height: 30px; label: "Cancel"; clicked => { root.cancel(); } }
+            }
+            if root.details != "" && !root.expanded: Text { text: "Click for details"; color: Theme.text-muted; font-size: Theme.font-xs; }
+            if root.details != "" && root.expanded: Text { text: root.details; color: Theme.text-secondary; font-size: Theme.font-sm; wrap: word-wrap; }
+            if root.percent >= 0: Rectangle {
+                height: 6px;
+                border-radius: 3px;
+                background: Theme.bg-chat;
+                Rectangle { x: 0; width: parent.width * root.percent / 100; border-radius: 3px; background: Theme.accent; }
+            }
+        }
+    }
+}

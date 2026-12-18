@@ -1,0 +1,58 @@
+import { Theme } from "theme.slint";
+import { UserStatus } from "types.slint";
+
+// Rounded-square avatar: the picture if there is one, otherwise `initial` (a letter or an emoji)
+// on a `tint` background. Optional status dot in the bottom-right corner.
+export component Avatar inherits Rectangle {
+    in property <image> picture;
+    in property <string> initial: "?";
+    in property <color> tint: Theme.accent;
+    in property <length> size: Theme.avatar-lg;
+    in property <bool> show-status: false;
+    in property <UserStatus> status: UserStatus.online;
+    // Color of the surface behind the avatar; the status dot gets a ring in this color.
+    in property <brush> ring: Theme.bg-sidebar;
+
+    property <length> dot: max(10px, root.size * 0.32);
+
+    width: root.size;
+    height: root.size;
+
+    Rectangle {
+        width: parent.width;
+        height: parent.height;
+        border-radius: max(4px, root.size * 0.2);
+        clip: true;
+        background: root.picture.width > 0 ? transparent : root.tint;   // a transparent picture stays so
+
+        if root.picture.width == 0: Text {
+            x: 0;
+            y: 0;
+            width: parent.width;
+            height: parent.height;
+            text: root.initial;
+            color: Theme.text-on-accent;
+            font-size: Math.round(root.size / 1px * 0.45) * 1px;   // whole pixels: fractional sizes warp the glyphs
+            font-weight: 700;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+        }
+        if root.picture.width > 0: Image {
+            width: parent.width;
+            height: parent.height;
+            source: root.picture;
+            image-fit: cover;
+        }
+    }
+
+    if root.show-status: Rectangle {
+        x: parent.width - self.width + 2px;
+        y: parent.height - self.height + 2px;
+        width: root.dot;
+        height: root.dot;
+        border-radius: root.dot / 2;
+        background: Theme.status-color(root.status);
+        border-width: 2px;
+        border-color: root.ring;
+    }
+}

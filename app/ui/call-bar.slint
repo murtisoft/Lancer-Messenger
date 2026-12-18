@@ -1,0 +1,58 @@
+import { Theme } from "theme.slint";
+
+// Strip above the chat (48px): a coloured dot, the text (elided) and one button.
+component Strip inherits Rectangle {
+    in property <color> dot;
+    in property <string> text;
+    in property <string> button;
+    in property <color> button-color;
+    in property <length> button-width: 72px;
+    callback clicked();
+
+    height: 48px;
+    background: Theme.bg-rail;
+
+    HorizontalLayout {
+        padding-left: Theme.space-lg;
+        padding-right: Theme.space-md;
+        padding-top: Theme.space-sm;
+        padding-bottom: Theme.space-sm;
+        spacing: Theme.space-sm;
+        VerticalLayout { alignment: center; Rectangle { width: Theme.status-dot; height: Theme.status-dot; border-radius: Theme.radius-round; background: root.dot; } }
+        Text { horizontal-stretch: 1; vertical-alignment: center; text: root.text; color: Theme.text-primary; font-size: Theme.font-md; overflow: elide; }
+        Rectangle {
+            width: root.button-width;
+            border-radius: Theme.radius-md;
+            background: touch.has-hover ? root.button-color.brighter(0.2) : root.button-color;
+            Text { x: 0; y: 0; width: parent.width; height: parent.height; text: root.button; color: Theme.text-on-accent; font-size: Theme.font-sm; font-weight: 700; horizontal-alignment: center; vertical-alignment: center; }
+            touch := TouchArea { clicked => { root.clicked(); } }
+        }
+    }
+}
+
+// Bar shown above the chat while a call is active: title (Rust writes "In call with X" or the group
+// call and its participants), how long, and the hang up / leave button. Mute, deafen and camera live
+// in the sidebar icons.
+export component CallBar inherits Strip {
+    in property <string> name;
+    in property <string> time;   // already formatted, e.g. "03:07"
+    callback hangup();
+
+    dot: Theme.status-online;
+    text: root.name + "  ·  " + root.time;
+    button: "Hang up";
+    button-color: Theme.danger;
+    clicked => { root.hangup(); }
+}
+
+// Ribbon above a group chat whose group call is running while we are not in it: a blue dot instead of
+// the green one. Rust writes the text ("Ongoing group call - Club - 2/8 - 03:07"); the button joins.
+export component CallRibbon inherits Strip {
+    callback join();
+
+    dot: Theme.accent;
+    button: "Join";
+    button-color: Theme.accent;
+    button-width: 64px;
+    clicked => { root.join(); }
+}

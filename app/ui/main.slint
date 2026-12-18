@@ -1,0 +1,403 @@
+import { Theme } from "theme.slint";
+import { ChatRow, ChatMessage, ListEntry, UserStatus, PickerRow, Pane, CallTile, EmojiCell, EmojiBridge, EditState, ChatLayout } from "types.slint";
+import { Sidebar } from "sidebar.slint";
+import { ChatView } from "chat-view.slint";
+import { GroupChatPicker } from "group-chat-picker.slint";
+import { SettingsPanel } from "settings-panel.slint";
+import { CallPrompt } from "call-prompt.slint";
+import { CallBar, CallRibbon } from "call-bar.slint";
+import { SourcePicker, SourceRow } from "source-picker.slint";
+import { CallGrid } from "call-grid.slint";
+import { KeyText } from "controls.slint";
+import { Icons } from "icons.slint";
+
+export { ThemePreview } from "theme-preview.slint";
+export { ChatRow, ChatMessage, ListEntry, UserStatus, PickerRow, Pane, EmojiCell, EmojiBridge, ChatLayout }
+export { Icons } from "icons.slint";
+
+export component MainWindow inherits Window {
+    title: root.window-title;
+    icon: Icons.app;
+    preferred-width: 960px;
+    preferred-height: 640px;
+    min-width: 360px;
+    min-height: 400px;
+
+    // Phone layout: below 600px the chat list and the open page are shown one at a time.
+    // Set from `changed width`, not bound to it: the layout limits below depend on `narrow`, and a binding
+    // on `width` would make a loop with the window size they decide.
+    property <bool> narrow: false;
+    changed width => { root.narrow = root.width < 600px; }
+    in-out property <bool> show-chat: false;   // narrow only: true = the page, false = the list
+    property <bool> touch: root.narrow || root.android;
+    init => { root.narrow = root.width < 600px; Theme.touch = root.touch; }
+    changed touch => { Theme.touch = root.touch; }
+    background: Theme.bg-chat;
+
+    in property <string> my-name: "Me";
+    in property <string> my-account-name: "Me";   // the fixed account name (settings page); `my-name` is the shown one
+    in property <string> my-initial: "M";
+    in property <color> my-tint: Theme.accent;
+    in property <image> my-avatar;
+    in property <UserStatus> my-status: UserStatus.online;
+    in-out property <int> selected: -1;   // index into `entries` (a chat row, never a header); -1 = none
+    in property <[ListEntry]> entries;     // filled by Rust (core::listing)
+    in property <[ChatMessage]> messages;  // filled by Rust
+    in-out property <bool> source-picker-open: false;   // video source picker (cameras, screens, windows)
+    in property <[SourceRow]> source-rows;               // filled by Rust (`sources.rs`)
+    callback source-picked(string);                      // stable source key, e.g. "cam:0"
+    callback source-cancel();
+    in property <[PickerRow]> picker-rows;  // the new-group-chat page (filled by Rust, `picker.rs`)
+    in property <int> picker-count;
+    in property <string> picker-title: "New group chat";
+    in property <string> picker-action: "Create";
+    in property <int> draft-reset;          // bumped when the open chat is closed from under the user
+    in property <bool> chat-open: false;   // a chat is open (even if its peer went offline)
+    in property <ChatRow> open-chat;        // header info of the open chat, kept by Rust
+    // Nudge shake where the window cannot be moved (Wayland): the content moves instead.
+    in property <length> shake-x: 0px;
+    in property <length> shake-y: 0px;
+    in property <string> window-title: "Lancer";   // "(3) Lancer" while there are unread messages
+    in-out property <bool> emoji-open: false;
+    // Emoji picker (Rust fills the models; no tabs = the plain Unicode fallback grid)
+    in property <[EmojiCell]> emoji-tabs;
+    in property <[EmojiCell]> emoji-cells;
+    callback emoji-category(int);
+    callback emoji-rows-visible(int, int);   // first and last grid row in view
+    in-out property <Pane> pane: Pane.chat;    // what the chat area shows (Rust opens a page by setting it)
+    in property <string> my-role;
+    in property <string> my-display-name;   // optional name shown instead of the account name
+    in-out property <bool> sound-on: true;
+    in-out property <float> sound-volume: 1.0;
+    callback sound-toggled(bool);
+    in property <bool> android: false;
+    // Android: height of the status and navigation bars the window is drawn under (logical px)
+    in property <length> safe-top: 0px;
+    in property <length> safe-bottom: 0px;
+    in-out property <bool> keep-running: true;
+    callback keep-running-toggled(bool);
+    // Sidebar quick toggles (state is kept here; Rust gets the new state through the callbacks).
+    in-out property <bool> mic-off: false;
+    in-out property <bool> speaker-off: false;
+    in-out property <bool> camera-off: false;
+    callback mic-off-changed(bool);
+    callback speaker-off-changed(bool);
+    callback camera-off-changed(bool);
+    // Settings page: devices and live values are filled by Rust.
+    in property <[string]> mic-devices: ["Default communication device"];
+    in-out property <int> mic-device: 0;
+    in property <bool> mic-ptt-down: false;
+    in-out property <int> mic-mode: 0;               // 0 continuous, 1 push to talk, 2 voice activity
+    in property <float> mic-level: 0.0;
+    in-out property <float> mic-threshold: 0.3;
+    in-out property <bool> mic-testing: false;
+    in property <[string]> cam-devices: ["Still image"];
+    in-out property <int> cam-device: 0;
+    in property <image> cam-preview;
+    in property <bool> cam-preview-has: false;
+    in property <string> cam-error;
+    in-out property <string> key-mic;
+    in-out property <string> key-speaker;
+    in-out property <string> key-camera;
+    in property <string> key-mic-note;
+    in property <string> key-speaker-note;
+    in property <string> key-camera-note;
+    callback mic-device-chosen(int);
+    callback mic-mode-chosen(int);
+    callback mic-threshold-changed(float);
+    callback mic-threshold-released();
+    callback mic-test-toggled(bool);
+    callback cam-device-chosen(int);
+    in-out property <bool> cam-testing: false;
+    callback cam-test-toggled(bool);
+    callback keybind-changed(string, string);
+    // A key press no focused control used (not a bare modifier), as `Ctrl + Alt + Z`; true = handled
+    // (the in-window fallback for keybinds that could not be registered globally).
+    callback window-key(string) -> bool;
+    // A key (or modifier: `Ctrl`, `Alt`, `Shift`, `Meta`) went up, as its name: push to talk ends.
+    callback window-key-released(string);
+    callback volume-changed(float);
+    callback volume-released();
+    callback open-settings();
+    callback pick-avatar();
+    callback status-chosen(UserStatus);
+    callback settings-done(string);
+    callback display-name-done(string);
+    callback attach();
+    callback paste() -> bool;
+    callback file-accept(string);
+    callback open-link(string);
+    callback file-open(string);   // transfer id: open the finished file with the OS
+    callback file-show(string);   // transfer id: show the finished file in its folder
+    callback file-decline(string);
+    callback file-cancel(string);
+    callback new-group-chat();
+    callback picker-toggled(int);
+    callback picker-create();
+    callback send(string);
+    callback call-voice();
+    callback call-video();
+    callback nudge();
+    callback invite();
+    callback leave-group-chat();
+    in property <string> typing-text: "";   // "Amy is typing…" above the message box; empty = nobody
+    callback typing(bool);                   // the message box is not empty / became empty
+    in property <bool> nudge-enabled: true;
+    // Call frame: the ringing prompt and the call bar (details, Hang up) show above every chat and in settings; the video grid only above the call's own chat.
+    in property <string> ongoing-call: "";   // ribbon text: a group call of the open group chat runs and we are not in it
+    in property <bool> call-here: false;   // the open chat is the call's chat
+    in property <bool> call-ringing: false;
+    in property <bool> call-incoming: true;
+    in property <bool> call-is-video: false;
+    in property <string> call-name;
+    in property <string> call-initial;
+    in property <color> call-tint: Theme.accent;
+    in property <image> call-avatar;
+    // In-call bar above the chat (shown while a call is active; the name is `call-name`).
+    in property <bool> call-active: false;
+    in property <string> call-time: "00:00";
+    in property <bool> call-muted: false;
+    in property <bool> call-deafened: false;
+    // Video during a 1:1 call (Rust fills these; see `calls.rs`).
+    in property <bool> call-video-buttons: false;   // show the Camera / Share buttons
+    in property <bool> call-camera-on: false;
+    in property <bool> call-sharing: false;
+    // The call grid: one tile per participant, avatar or video (filled by `calls.rs`).
+    in property <[CallTile]> call-tiles;
+    in property <bool> call-grid-visible: false;
+    callback call-camera-clicked();
+    callback call-share-clicked();
+    callback call-mute-clicked();
+    callback call-speaker-clicked();
+    callback call-hangup();
+    callback call-accept();
+    callback call-decline();   // also cancels our own ring
+    callback category-toggled(string);
+    callback chat-selected(int);
+
+    // Key presses that no focused control handled bubble up to here.
+    FocusScope {
+        init => { self.focus(); }
+        key-pressed(e) => {
+            if (e.repeat || e.text == Key.Control || e.text == Key.Shift || e.text == Key.Alt || e.text == Key.Meta) { return reject; }
+            // Escape (the Android back key) goes back from the page to the list on a narrow screen
+            if (e.text == Key.Escape) {
+                if (root.narrow && root.show-chat) { root.show-chat = false; return accept; }
+                if (root.pane != Pane.chat) { root.pane = Pane.chat; return accept; }   // settings / new group chat / invite page
+                return reject;
+            }
+            if (root.window-key(KeyText.chord(e))) { accept } else { reject }
+        }
+        key-released(e) => {
+            root.window-key-released(KeyText.name(e.text));
+            reject
+        }
+        HorizontalLayout {
+            padding-left: max(root.shake-x, 0px);
+            padding-right: max(-root.shake-x, 0px);
+            padding-top: max(root.shake-y, 0px) + root.safe-top;
+            padding-bottom: max(-root.shake-y, 0px) + root.safe-bottom;
+            Sidebar {
+                // never size from root.width: the layout's max width would follow the window and lock its size
+                min-width: root.narrow ? 0px : Theme.sidebar-width;
+                max-width: root.narrow ? (root.show-chat ? 0px : 100000px) : Theme.sidebar-width;
+                horizontal-stretch: 1;
+                visible: !root.narrow || !root.show-chat;
+                entries: root.entries;
+                selected <=> root.selected;
+                my-name: root.my-name;
+                my-initial: root.my-initial;
+                my-tint: root.my-tint;
+                my-avatar: root.my-avatar;
+                category-toggled(key) => { root.category-toggled(key); }
+                chat-selected(i) => { root.pane = Pane.chat; root.show-chat = true; root.chat-selected(i); }
+                my-status: root.my-status;
+                new-group-chat => { root.show-chat = true; if (root.pane == Pane.new-group-chat) { root.pane = Pane.chat; } else { root.new-group-chat(); } }
+                settings-open: root.pane == Pane.settings;
+                call-active: root.call-active;
+                android: root.android;
+                testing: root.mic-testing || root.cam-preview-has;
+                mic-off <=> root.mic-off;
+                speaker-off <=> root.speaker-off;
+                camera-off <=> root.camera-off;
+                mic-off-changed(v) => { root.mic-off-changed(v); }
+                speaker-off-changed(v) => { root.speaker-off-changed(v); }
+                camera-off-changed(v) => { root.camera-off-changed(v); }
+                open-settings => { root.show-chat = true; if (root.pane == Pane.settings) { root.pane = Pane.chat; } else { root.open-settings(); } }
+            }
+            VerticalLayout {
+                visible: !root.narrow || root.show-chat;
+                // the page's content must not stop the window from shrinking past the narrow breakpoint
+                min-width: 0px;
+                max-width: root.narrow && !root.show-chat ? 0px : 100000px;
+                // narrow only: the way back to the list
+                if root.narrow && root.show-chat: Rectangle {
+                    height: Theme.header-height;
+                    background: Theme.bg-chat;
+                    Rectangle { y: parent.height - 1px; height: 1px; background: Theme.border; }
+                    back := TouchArea {
+                        width: 56px;
+                        x: 0;
+                        clicked => { root.show-chat = false; }
+                    }
+                    Text {
+                        x: Theme.space-md;
+                        text: "←";
+                        color: Theme.text-primary;
+                        font-size: Theme.font-lg;
+                        vertical-alignment: center;
+                        height: parent.height;
+                    }
+                }
+                if root.call-ringing: CallPrompt {
+                    incoming: root.call-incoming;
+                    video: root.call-is-video;
+                    name: root.call-name;
+                    initial: root.call-initial;
+                    tint: root.call-tint;
+                    picture: root.call-avatar;
+                    accept => { root.call-accept(); }
+                    decline => { root.call-decline(); }
+                }
+                if root.ongoing-call != "" && !root.call-active && !root.call-ringing: CallRibbon {
+                    text: root.ongoing-call;
+                    join => { root.call-voice(); }
+                }
+                if root.call-active: CallBar {
+                    name: root.call-name;
+                    time: root.call-time;
+                    hangup => { root.call-hangup(); }
+                }
+                if root.call-active && root.call-here && root.call-grid-visible && root.pane == Pane.chat: CallGrid {
+                    height: Math.min(self.wanted-height, 340px);
+                    tiles: root.call-tiles;
+                }
+                // The three pages share one cell and are all created once: switching pages only toggles
+                // `visible`. (Destroying and re-creating `ChatView` with messages in it panicked with
+                // "Recursion detected" in Slint after closing settings or the invite page.)
+                Rectangle {
+                    vertical-stretch: 1;
+                    horizontal-stretch: 1;
+                    ChatView {
+                        draft-reset: root.draft-reset;
+                        x: 0;
+                        y: 0;
+                        width: parent.width;
+                        height: parent.height;
+                        visible: root.pane == Pane.chat;
+                        emoji-open <=> root.emoji-open;
+                        emoji-tabs: root.emoji-tabs;
+                        emoji-cells: root.emoji-cells;
+                        emoji-category(i) => { root.emoji-category(i); }
+                        emoji-rows-visible(a, b) => { root.emoji-rows-visible(a, b); }
+                        chat-open: root.chat-open;
+                        attach-enabled: root.chat-open;
+                        attach => { root.attach(); }
+                        paste => { return root.paste(); }
+                        file-accept(id) => { root.file-accept(id); }
+                        open-link(target) => { root.open-link(target); }
+                        file-open(id) => { root.file-open(id); }
+                        file-show(id) => { root.file-show(id); }
+                        file-decline(id) => { root.file-decline(id); }
+                        file-cancel(id) => { root.file-cancel(id); }
+                        title: root.open-chat.name;
+                        subtitle: root.open-chat.detail;
+                        title-initial: root.open-chat.initial;
+                        title-tint: root.open-chat.tint;
+                        title-avatar: root.open-chat.avatar;
+                        title-is-group-chat: root.open-chat.is-group-chat;
+                        title-status: root.open-chat.status;
+                        messages: root.messages;
+                        send(text) => { root.send(text); }
+                        call-voice => { root.call-voice(); }
+                        call-video => { root.call-video(); }
+                        nudge => { root.nudge(); }
+                        invite => { root.invite(); }
+                        leave => { root.leave-group-chat(); }
+                        nudge-enabled: root.nudge-enabled;
+                        typing-text: root.typing-text;
+                        typing(has-text) => { root.typing(has-text); }
+                        calls-enabled: !root.call-active && !root.call-ringing;   // one call at a time, in every chat
+                    }
+                    SettingsPanel {
+                        x: 0;
+                        y: 0;
+                        width: parent.width;
+                        height: parent.height;
+                        visible: self.shown;
+                        shown: root.pane == Pane.settings;
+                        open-link(target) => { root.open-link(target); }
+                        name: root.my-account-name;
+                        initial: root.my-initial;
+                        tint: root.my-tint;
+                        picture: root.my-avatar;
+                        status: root.my-status;
+                        role: root.my-role;
+                        display-name: root.my-display-name;
+                        sound-on <=> root.sound-on;
+                        android: root.android;
+                        keep-running <=> root.keep-running;
+                        mic-devices: root.mic-devices;
+                        mic-device <=> root.mic-device;
+                        mic-mode <=> root.mic-mode;
+                        mic-ptt-down: root.mic-ptt-down;
+                        mic-level: root.mic-level;
+                        mic-threshold <=> root.mic-threshold;
+                        mic-testing <=> root.mic-testing;
+                        cam-devices: root.cam-devices;
+                        cam-device <=> root.cam-device;
+                        cam-testing <=> root.cam-testing;
+                        cam-preview: root.cam-preview;
+                        cam-preview-has: root.cam-preview-has;
+                        cam-error: root.cam-error;
+                        key-mic <=> root.key-mic;
+                        key-speaker <=> root.key-speaker;
+                        key-camera <=> root.key-camera;
+                        key-mic-note: root.key-mic-note;
+                        key-speaker-note: root.key-speaker-note;
+                        key-camera-note: root.key-camera-note;
+                        sound-toggled(on) => { root.sound-toggled(on); }
+                        keep-running-toggled(on) => { root.keep-running-toggled(on); }
+                        pick-avatar => { root.pick-avatar(); }
+                        status-chosen(s) => { root.status-chosen(s); }
+                        done(g) => { root.settings-done(g); }
+                        display-name-done(n) => { root.display-name-done(n); }
+                        close => { root.pane = Pane.chat; }
+                        mic-device-chosen(i) => { root.mic-device-chosen(i); }
+                        mic-mode-chosen(i) => { root.mic-mode-chosen(i); }
+                        mic-threshold-changed(v) => { root.mic-threshold-changed(v); }
+                        mic-threshold-released => { root.mic-threshold-released(); }
+                        mic-test-toggled(on) => { root.mic-test-toggled(on); }
+                        cam-device-chosen(i) => { root.cam-device-chosen(i); }
+                        cam-test-toggled(on) => { root.cam-test-toggled(on); }
+                        keybind-changed(id, t) => { root.keybind-changed(id, t); }
+                    }
+                    if root.pane == Pane.new-group-chat || root.pane == Pane.invite: GroupChatPicker {
+                        x: 0;
+                        y: 0;
+                        width: parent.width;
+                        height: parent.height;
+                        title: root.picker-title;
+                        action: root.picker-action;
+                        rows: root.picker-rows;
+                        count: root.picker-count;
+                        toggled(i) => { root.picker-toggled(i); }
+                        create => { root.picker-create(); }
+                        cancel => { root.pane = Pane.chat; }
+                    }
+                }
+            }
+        }
+    }
+
+    if root.source-picker-open: SourcePicker {
+        x: 0;
+        y: 0;
+        width: root.width;
+        height: root.height;
+        rows: root.source-rows;
+        picked(key) => { root.source-picked(key); }
+        cancel => { root.source-cancel(); }
+    }
+
+}

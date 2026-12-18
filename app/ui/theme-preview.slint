@@ -1,0 +1,83 @@
+// Dev-only: shows every theme token. Render with `cargo run -p lancer --example snapshot -- theme out.ppm`.
+import { Theme } from "theme.slint";
+
+struct Swatch { name: string, color: color }
+
+component Chip inherits Rectangle {
+    in property <string> label;
+    in property <color> fill;
+    width: 140px;
+    height: 44px;
+    background: fill;
+    border-radius: Theme.radius-md;
+    border-width: 1px;
+    border-color: Theme.border;
+    Text {
+        text: root.label;
+        color: Theme.text-primary;
+        font-size: Theme.font-sm;
+        x: Theme.space-sm;
+    }
+}
+
+export component ThemePreview inherits Window {
+    title: "Theme";
+    background: Theme.bg-chat;
+    preferred-width: 960px;
+    preferred-height: 640px;
+
+    VerticalLayout {
+        padding: Theme.space-lg;
+        spacing: Theme.space-md;
+
+        Text { text: "Lancer theme"; color: Theme.text-primary; font-size: Theme.font-xl; font-weight: 700; }
+
+        HorizontalLayout {
+            spacing: Theme.space-sm;
+            alignment: start;
+            for s in [
+                { name: "bg-rail", color: Theme.bg-rail },
+                { name: "bg-sidebar", color: Theme.bg-sidebar },
+                { name: "bg-chat", color: Theme.bg-chat },
+                { name: "bg-input", color: Theme.bg-input },
+                { name: "bg-hover", color: Theme.bg-hover },
+                { name: "bg-selected", color: Theme.bg-selected },
+            ] : Chip { label: s.name; fill: s.color; }
+        }
+
+        HorizontalLayout {
+            spacing: Theme.space-sm;
+            alignment: start;
+            for s in [
+                { name: "accent", color: Theme.accent },
+                { name: "accent-hover", color: Theme.accent-hover },
+                { name: "danger", color: Theme.danger },
+                { name: "status-online", color: Theme.status-online },
+                { name: "status-busy", color: Theme.status-busy },
+                { name: "status-away", color: Theme.status-away },
+            ] : Chip { label: s.name; fill: s.color; }
+        }
+
+        Text { text: "text-primary  Hello 👋 ünï 日本語"; color: Theme.text-primary; font-size: Theme.font-lg; }
+        Text { text: "text-secondary  The quick brown fox jumps over the lazy dog"; color: Theme.text-secondary; font-size: Theme.font-md; }
+        Text { text: "text-muted  Online · Busy · Away · Stealth"; color: Theme.text-muted; font-size: Theme.font-sm; }
+
+        HorizontalLayout {
+            spacing: Theme.space-md;
+            alignment: start;
+            for c in [Theme.status-online, Theme.status-busy, Theme.status-away, Theme.status-stealth] : Rectangle {
+                width: Theme.status-dot * 2;
+                height: Theme.status-dot * 2;
+                border-radius: Theme.radius-round;
+                background: c;
+            }
+            Rectangle {
+                width: 140px;
+                height: 40px;
+                background: Theme.accent;
+                border-radius: Theme.radius-sm;
+                Text { text: "Button"; color: Theme.text-on-accent; font-size: Theme.font-md; }
+            }
+        }
+    }
+}

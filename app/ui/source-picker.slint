@@ -1,0 +1,101 @@
+import { Theme } from "theme.slint";
+import { Scrollbar } from "controls.slint";
+
+// One line of the picker: a group heading ("Cameras", "Screens", "Windows") or a source.
+// Rust builds the flat list (see `sources.rs`); `key` is the stable source key (`cam:0`, `mon:3`, `win:7`).
+export struct SourceRow {
+    is-header: bool,
+    key: string,
+    name: string,
+}
+
+// Modal "what do you want to share" dialog: cameras, screens and windows in one list.
+export component SourcePicker inherits Rectangle {
+    in property <[SourceRow]> rows;
+    in property <string> title: "Choose a video source";
+    callback picked(string);
+    callback cancel();
+
+    background: Theme.scrim;
+    // swallow clicks so nothing behind the dialog reacts
+    TouchArea {}
+
+    Rectangle {
+        width: min(parent.width - 2 * Theme.space-lg, 420px);
+        height: card.preferred-height;
+        background: Theme.bg-sidebar;
+        border-radius: Theme.radius-lg;
+        border-width: 1px;
+        border-color: Theme.border;
+
+        card := VerticalLayout {
+            padding: Theme.space-lg;
+            spacing: Theme.space-md;
+
+            Text { height: 26px; vertical-stretch: 0; vertical-alignment: center; text: root.title; color: Theme.text-primary; font-size: Theme.font-lg; font-weight: 700; }
+
+            Rectangle {
+                height: min(300px, root.height - 160px);
+                background: Theme.bg-chat;
+                border-radius: Theme.radius-md;
+                clip: true;
+
+                if root.rows.length == 0: Text {
+                    width: parent.width - 2 * Theme.space-lg;
+                    text: "No cameras, screens or windows found.";
+                    color: Theme.text-muted;
+                    font-size: Theme.font-sm;
+                    wrap: word-wrap;
+                    horizontal-alignment: center;
+                    vertical-alignment: center;
+                }
+                src-flick := Flickable {
+                    width: parent.width - 12px;
+                    viewport-height: list.preferred-height;
+                    list := VerticalLayout {
+                        padding: Theme.space-xs;
+                        for row[i] in root.rows: Rectangle {
+                            height: row.is-header ? 28px : 36px;
+                            border-radius: Theme.radius-md;
+                            background: (!row.is-header && touch.has-hover) ? Theme.bg-hover : transparent;
+                            Text {
+                                x: Theme.space-sm;
+                                width: parent.width - 2 * Theme.space-sm;
+                                text: row.name;
+                                color: row.is-header ? Theme.text-muted : Theme.text-primary;
+                                font-size: row.is-header ? Theme.font-xs : Theme.font-sm;
+                                font-weight: row.is-header ? 700 : 400;
+                                vertical-alignment: center;
+                                overflow: elide;
+                            }
+                            touch := TouchArea {
+                                enabled: !row.is-header;
+                                clicked => { root.picked(row.key); }
+                            }
+                        }
+                    }
+                }
+                Scrollbar {
+                    x: parent.width - self.width - 2px;
+                    y: 0;
+                    height: parent.height;
+                    view: src-flick.height;
+                    content: src-flick.viewport-height;
+                    offset <=> src-flick.viewport-y;
+                }
+            }
+
+            HorizontalLayout {
+                alignment: end;
+                Rectangle {
+                    width: 80px;
+                    height: Theme.touch ? 44px : 34px;
+                    border-radius: Theme.radius-md;
+                    background: cancel-touch.has-hover ? Theme.bg-hover : transparent;
+                    Text { text: "Cancel"; color: Theme.text-secondary; font-size: Theme.font-sm; horizontal-alignment: center; vertical-alignment: center; }
+                    cancel-touch := TouchArea { clicked => { root.cancel(); } }
+                }
+            }
+        }
+    }
+}

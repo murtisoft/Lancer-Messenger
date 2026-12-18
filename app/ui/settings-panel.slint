@@ -1,0 +1,500 @@
+import { Icons } from "icons.slint";
+import { Theme } from "theme.slint";
+import { UserStatus } from "types.slint";
+import { Credits } from "credits.slint";
+import { Avatar } from "avatar.slint";
+import { Dropdown, FieldLabel, KeyBox, Scrollbar, SectionTitle, SmallButton, Switch, ThresholdSlider } from "controls.slint";
+
+// Settings page shown in the chat area (right side) instead of a popup. One scrolling page:
+// Personal, Notifications, Microphone, Camera, Keybinds. Everything applies at once; Rust is told
+// through the callbacks. Device lists (`mic-devices`, `cam-devices`) can change at any time.
+export component SettingsPanel inherits Rectangle {
+    in property <bool> shown: true;      // Settings is the page on screen
+    // about
+    property <string> repo-url: "";      // the GitHub repository; its button stays dimmed until this is set
+    callback open-link(string);
+    // personal
+    in property <string> name;          // account name (read-only here)
+    in-out property <string> display-name;   // optional name shown instead of it (empty = none)
+    in property <string> initial;
+    in property <color> tint;
+    in property <image> picture;
+    in property <UserStatus> status;
+    in property <string> role;
+    callback pick-avatar();
+    callback status-chosen(UserStatus);
+    callback done(string);          // role text (Enter or when the field loses focus)
+    callback display-name-done(string);   // display name text (same moments)
+    callback close();
+    // notifications
+    in-out property <bool> sound-on: true;
+    callback sound-toggled(bool);
+    in property <bool> android: false;   // the background switch exists only on Android
+    in-out property <bool> keep-running: true;
+    callback keep-running-toggled(bool);
+    // microphone
+    in property <[string]> mic-devices: ["Default communication device"];
+    in-out property <int> mic-device: 0;
+    in-out property <int> mic-mode: 0;           // 0 continuous, 1 push to talk, 2 voice activity
+    in property <bool> mic-ptt-down: false;      // push to talk: the talk key is held
+    in property <float> mic-level: 0.0;          // live input level 0..1 (only while testing)
+    in-out property <float> mic-threshold: 0.3;
+    in-out property <bool> mic-testing: false;
+    callback mic-device-chosen(int);
+    callback mic-mode-chosen(int);
+    callback mic-threshold-changed(float);
+    callback mic-threshold-released();         // the drag ended: time to save
+    callback mic-test-toggled(bool);
+    // camera
+    in property <[string]> cam-devices: ["Still image"];
+    in-out property <int> cam-device: 0;
+    in property <image> cam-preview;
+    in property <bool> cam-preview-has: false;
+    in property <string> cam-error;            // why the chosen source did not open (empty = fine)
+    callback cam-device-chosen(int);
+    in-out property <bool> cam-testing: false;
+    callback cam-test-toggled(bool);
+    // keybinds
+    in-out property <string> key-mic;
+    in-out property <string> key-speaker;
+    in-out property <string> key-camera;
+    in property <string> key-mic-note;       // why a key has no global shortcut (empty = fine); shown under its row
+    in property <string> key-speaker-note;
+    in property <string> key-camera-note;
+    callback keybind-changed(string, string);    // "mic" | "speaker" | "camera", new key text (parts joined with " + ", "" = none)
+    // Leaving the page keeps the focus in a text field, so its edit is saved here (no focus change happens).
+    function commit() {
+        root.display-name-done(display-input.text);
+        root.done(role-input.text);
+    }
+    function set-key(id: string, t: string) {
+        if (id == "mic") { root.key-mic = t; } else if (id == "speaker") { root.key-speaker = t; } else { root.key-camera = t; }
+        root.keybind-changed(id, t);
+    }
+
+    property <length> col-w: min(root.width - 2 * Theme.space-xl, 560px);
+    // narrow screens (a phone is about 360px): smaller picture and field labels so the fields keep room
+    property <bool> narrow: root.width < 500px;
+    property <length> label-w: root.narrow ? 84px : 110px;
+    property <length> avatar-w: root.narrow ? 80px : 146px;
+    property <length> preview-w: min(root.col-w, 360px);
+    property <length> row-h: Theme.touch ? 44px : 32px;       // a field row; the controls in it are 44 px high on touch
+    property <length> key-row-h: Theme.touch ? 48px : 38px;
+
+    pure function status-index(s: UserStatus) -> int {
+        s == UserStatus.online ? 0 : s == UserStatus.busy ? 1 : s == UserStatus.away ? 2 : 3
+    }
+
+    background: Theme.bg-chat;
+
+    // header
+    Rectangle {
+        x: 0;
+        y: 0;
+        width: parent.width;
+        height: Theme.header-height;
+        Text {
+            x: Theme.space-lg;
+            y: 0;
+            height: parent.height;
+            text: "Settings";
+            color: Theme.text-primary;
+            font-size: Theme.font-lg;
+            font-weight: 700;
+            vertical-alignment: center;
+        }
+        Rectangle {
+            x: parent.width - self.width - Theme.space-md;
+            y: (parent.height - self.height) / 2;
+            width: Theme.touch ? 44px : 28px;
+            height: Theme.touch ? 44px : 28px;
+            border-radius: Theme.radius-md;
+            background: close-touch.has-hover ? Theme.bg-hover : transparent;
+            Text { x: 0; y: 0; width: parent.width; height: parent.height; text: Icons.glyph-close; color: Theme.text-secondary; font-size: Theme.font-md; horizontal-alignment: center; vertical-alignment: center; }
+            close-touch := TouchArea { clicked => { root.commit(); root.close(); } }
+        }
+        Rectangle { y: parent.height - 1px; height: 1px; background: Theme.border; }
+    }
+
+    // Drag-to-scroll like a finger, but with our own fling: the built-in `Flickable` drag kept a stale
+    // speed and kept gliding after the pointer had stopped before the release. This area sits behind
+    // the page (controls on top still get their clicks); the wheel and the scrollbar scroll the
+    // `Flickable` itself (`interactive: false`).
+    property <length> drag-start-mouse;
+    property <length> drag-start-view;
+    property <length> last-move-y;
+    property <duration> last-move-t;
+    property <float> fling-speed;   // px per ms (sign of `viewport-y`), 0 = standing still
+    function scroll-to(y: length) {
+        settings-flick.viewport-y = max(min(y, 0px), min(settings-flick.height - settings-flick.viewport-height, 0px));
+    }
+    drag-area := TouchArea {
+        x: 0;
+        y: Theme.header-height;
+        width: parent.width;
+        height: parent.height - Theme.header-height;
+        pointer-event(e) => {
+            if (e.button == PointerEventButton.left && e.kind == PointerEventKind.down) {
+                root.fling-speed = 0;   // grabbing stops any glide
+                root.drag-start-mouse = self.mouse-y;
+                root.drag-start-view = settings-flick.viewport-y;
+                root.last-move-y = self.mouse-y;
+                root.last-move-t = animation-tick();
+            }
+            if (e.button == PointerEventButton.left && e.kind == PointerEventKind.up) {
+                // a pause before the release means "stop here": no leftover speed
+                if (animation-tick() - root.last-move-t > 80ms) { root.fling-speed = 0; }
+            }
+        }
+        moved => {
+            if (self.pressed) {
+                root.scroll-to(root.drag-start-view + self.mouse-y - root.drag-start-mouse);
+                if (animation-tick() > root.last-move-t) {
+                    // speed of the last move only, lightly smoothed
+                    root.fling-speed = 0.5 * root.fling-speed + 0.5 * ((self.mouse-y - root.last-move-y) / 1px) / ((animation-tick() - root.last-move-t) / 1ms);
+                }
+                root.last-move-y = self.mouse-y;
+                root.last-move-t = animation-tick();
+            }
+        }
+    }
+    // The glide after a quick flick: slows down and stops by itself, or at the ends.
+    Timer {
+        interval: 16ms;
+        running: !drag-area.pressed && (root.fling-speed > 0.03 || root.fling-speed < -0.03);
+        triggered => {
+            root.scroll-to(settings-flick.viewport-y + root.fling-speed * 16 * 1px);
+            root.fling-speed = root.fling-speed * 0.93;
+            if (settings-flick.viewport-y >= 0px || settings-flick.viewport-y <= settings-flick.height - settings-flick.viewport-height) { root.fling-speed = 0; }
+        }
+    }
+
+    settings-flick := Flickable {
+        interactive: false;
+        x: 0;
+        y: Theme.header-height;
+        width: parent.width;
+        height: parent.height - Theme.header-height;
+        viewport-height: page.preferred-height + Theme.space-xl;
+
+        page := VerticalLayout {
+            x: (root.width - root.col-w) / 2;
+            width: root.col-w;
+            padding-top: Theme.space-sm;
+            spacing: Theme.space-sm;
+
+            SectionTitle { text: "Personal"; }
+            // The picture box is as high as the four rows beside it (desktop: 4 x 32 px + 3 x 6 px gaps).
+            HorizontalLayout {
+                spacing: Theme.space-lg;
+                // the picture is clickable (Rust opens the file chooser)
+                Rectangle {
+                    width: root.avatar-w;
+                    height: root.avatar-w;
+                    Avatar { initial: root.initial; tint: root.tint; picture: root.picture; size: root.avatar-w; }
+                    Rectangle {
+                        border-radius: max(4px, root.avatar-w * 0.2);   // same as `Avatar` (a fifth of the side)
+                        background: avatar-touch.has-hover ? Theme.scrim : transparent;
+                        Text { x: 0; y: 0; width: parent.width; height: parent.height; text: avatar-touch.has-hover ? "Change" : ""; color: Theme.text-on-accent; font-size: Theme.font-sm; font-weight: 700; horizontal-alignment: center; vertical-alignment: center; }
+                    }
+                    avatar-touch := TouchArea { clicked => { root.pick-avatar(); } }
+                }
+                VerticalLayout {
+                    spacing: 6px;
+                    horizontal-stretch: 1;
+                    // account name: the id others know us by; read-only
+                    HorizontalLayout {
+                        height: root.row-h;
+                        spacing: Theme.space-md;
+                        FieldLabel { width: root.label-w; height: root.row-h; text: "Account Name:"; }
+                        Rectangle {
+                            horizontal-stretch: 1;
+                            // same inset as the text in the input boxes below
+                            Text { x: Theme.space-md; y: 0; width: parent.width - Theme.space-md; height: parent.height; vertical-alignment: center; text: root.name; color: Theme.text-primary; font-size: Theme.font-md; font-weight: 700; overflow: elide; }
+                        }
+                    }
+                    // display name: shown instead of the account name when set (empty = none)
+                    HorizontalLayout {
+                        height: root.row-h;
+                        spacing: Theme.space-md;
+                        FieldLabel { width: root.label-w; height: root.row-h; text: "Display Name:"; }
+                        Rectangle {
+                            horizontal-stretch: 1;
+                            background: Theme.bg-input;
+                            border-radius: Theme.radius-md;
+                            display-input := TextInput {
+                                x: Theme.space-md;
+                                y: 0;
+                                width: parent.width - 2 * Theme.space-md;
+                                height: parent.height;
+                                vertical-alignment: center;
+                                color: Theme.text-primary;
+                                font-size: Theme.font-sm;
+                                single-line: true;
+                                text: root.display-name;
+                                accepted => { root.display-name-done(self.text); }
+                                key-pressed(e) => {
+                                    if (e.text == Key.Escape) { root.commit(); root.close(); return accept; }
+                                    return reject;
+                                }
+                                changed has-focus => { if (!self.has-focus) { root.display-name-done(self.text); } }
+                            }
+                            if display-input.text == "": Text {
+                                x: Theme.space-md;
+                                y: 0;
+                                width: parent.width - 2 * Theme.space-md;
+                                height: parent.height;
+                                vertical-alignment: center;
+                                text: "Optional: shown instead of the account name";
+                                color: Theme.text-muted;
+                                font-size: Theme.font-sm;
+                                overflow: elide;
+                            }
+                        }
+                    }
+                    HorizontalLayout {
+                        height: root.row-h;
+                        spacing: Theme.space-md;
+                        FieldLabel { width: root.label-w; height: root.row-h; text: "Role:"; }
+                        Rectangle {
+                            horizontal-stretch: 1;
+                            background: Theme.bg-input;
+                            border-radius: Theme.radius-md;
+                            role-input := TextInput {
+                                x: Theme.space-md;
+                                y: 0;
+                                width: parent.width - 2 * Theme.space-md;
+                                height: parent.height;
+                                vertical-alignment: center;
+                                color: Theme.text-primary;
+                                font-size: Theme.font-sm;
+                                single-line: true;
+                                text: root.role;
+                                accepted => { root.done(self.text); }
+                                key-pressed(e) => {
+                                    if (e.text == Key.Escape) { root.commit(); root.close(); return accept; }
+                                    return reject;
+                                }
+                                changed has-focus => { if (!self.has-focus) { root.done(self.text); } }
+                            }
+                            if role-input.text == "": Text {
+                                x: Theme.space-md;
+                                y: 0;
+                                width: parent.width - 2 * Theme.space-md;
+                                height: parent.height;
+                                vertical-alignment: center;
+                                text: "e.g. Family (empty = Others)";
+                                color: Theme.text-muted;
+                                font-size: Theme.font-sm;
+                                overflow: elide;
+                            }
+                        }
+                    }
+                    HorizontalLayout {
+                        height: root.row-h;
+                        spacing: Theme.space-md;
+                        FieldLabel { width: root.label-w; height: root.row-h; text: "Status:"; }
+                        Dropdown {
+                            horizontal-stretch: 1;
+                            model: ["Online", "Busy", "Away", "Stealth"];
+                            index: root.status-index(root.status);
+                            selected(i) => {
+                                root.status-chosen(i == 0 ? UserStatus.online : i == 1 ? UserStatus.busy : i == 2 ? UserStatus.away : UserStatus.stealth);
+                            }
+                        }
+                    }
+                }
+            }
+
+            SectionTitle { text: "Notifications"; }
+            HorizontalLayout {
+                height: root.row-h;
+                spacing: Theme.space-md;
+                alignment: start;
+                VerticalLayout {
+                    alignment: center;
+                    Switch {
+                        checked <=> root.sound-on;
+                        toggled(on) => { root.sound-toggled(on); }
+                    }
+                }
+                Text { text: "Notification sounds"; color: Theme.text-primary; font-size: Theme.font-sm; vertical-alignment: center; }
+            }
+
+            if root.android : HorizontalLayout {
+                height: root.row-h;
+                spacing: Theme.space-md;
+                alignment: start;
+                VerticalLayout {
+                    alignment: center;
+                    Switch {
+                        checked <=> root.keep-running;
+                        toggled(on) => { root.keep-running-toggled(on); }
+                    }
+                }
+                Text { text: "Keep running in background"; color: Theme.text-primary; font-size: Theme.font-sm; vertical-alignment: center; }
+            }
+
+            SectionTitle { text: "Microphone"; }
+            // Android offers the system default only, so there is nothing to choose
+            if !root.android : HorizontalLayout {
+                height: root.row-h;
+                spacing: Theme.space-md;
+                FieldLabel { width: root.label-w; height: root.row-h; text: "Capture device:"; }
+                Dropdown {
+                    horizontal-stretch: 1;
+                    model: root.mic-devices;
+                    index <=> root.mic-device;
+                    selected(i) => { root.mic-device-chosen(i); }
+                }
+            }
+            HorizontalLayout {
+                height: root.row-h;
+                spacing: Theme.space-md;
+                FieldLabel { width: root.label-w; height: root.row-h; text: "Activation:"; }
+                if !root.android : Dropdown {
+                    horizontal-stretch: 1;
+                    model: ["Continuous transmission", "Push to talk", "Voice activity threshold"];
+                    index <=> root.mic-mode;
+                    selected(i) => { root.mic-mode-chosen(i); }
+                }
+                // Android has no push-to-talk key: continuous or voice activity (mode 0 or 2)
+                if root.android : Dropdown {
+                    horizontal-stretch: 1;
+                    model: ["Continuous transmission", "Voice activity threshold"];
+                    index: root.mic-mode == 2 ? 1 : 0;
+                    selected(i) => { root.mic-mode-chosen(i == 1 ? 2 : 0); }
+                }
+            }
+            HorizontalLayout {
+                height: root.row-h;
+                spacing: Theme.space-md;
+                FieldLabel { width: root.label-w; height: root.row-h; text: "Input level:"; }
+                ThresholdSlider {
+                    horizontal-stretch: 1;
+                    level: root.mic-level;
+                    threshold <=> root.mic-threshold;
+                    enabled: root.mic-mode == 2;
+                    // knob and value only for voice activity
+                    show-knob: root.mic-mode == 2;
+                    show-value: root.mic-mode == 2;
+                    fill-green: root.mic-mode == 0 || (root.mic-mode == 1 && root.mic-ptt-down) || (root.mic-mode == 2 && root.mic-level >= root.mic-threshold);
+                    value-text: Math.round(root.mic-threshold * 60 - 60) + " dB";   // bar: -60 dB .. 0 dB
+                    threshold-changed(v) => { root.mic-threshold-changed(v); }
+                    released => { root.mic-threshold-released(); }
+                }
+                Rectangle {
+                    width: 72px;
+                    height: root.row-h;
+                    border-radius: Theme.radius-md;
+                    background: root.mic-testing ? (test-touch.has-hover ? Theme.danger.brighter(0.2) : Theme.danger)
+                        : test-touch.has-hover ? Theme.accent-hover : Theme.accent;
+                    Text { x: 0; y: 0; width: parent.width; height: parent.height; text: root.mic-testing ? "Stop" : "Test"; color: Theme.text-on-accent; font-size: Theme.font-sm; font-weight: 700; horizontal-alignment: center; vertical-alignment: center; }
+                    test-touch := TouchArea { clicked => { root.mic-testing = !root.mic-testing; root.mic-test-toggled(root.mic-testing); } }
+                }
+            }
+
+            // Android: no camera or screen sources yet, and no keyboard shortcuts
+            if !root.android : VerticalLayout {
+            spacing: Theme.space-sm;
+            SectionTitle { text: "Camera"; }
+            HorizontalLayout {
+                height: root.row-h;
+                spacing: Theme.space-md;
+                FieldLabel { width: root.label-w; height: root.row-h; text: "Capture device:"; }
+                Dropdown {
+                    horizontal-stretch: 1;
+                    model: root.cam-devices;
+                    index <=> root.cam-device;
+                    selected(i) => { root.cam-device-chosen(i); }
+                }
+                Rectangle {
+                    width: 72px;
+                    height: root.row-h;
+                    border-radius: Theme.radius-md;
+                    background: root.cam-testing ? (cam-test-touch.has-hover ? Theme.danger.brighter(0.2) : Theme.danger)
+                        : cam-test-touch.has-hover ? Theme.accent-hover : Theme.accent;
+                    Text { x: 0; y: 0; width: parent.width; height: parent.height; text: root.cam-testing ? "Stop" : "Test"; color: Theme.text-on-accent; font-size: Theme.font-sm; font-weight: 700; horizontal-alignment: center; vertical-alignment: center; }
+                    cam-test-touch := TouchArea { clicked => { root.cam-testing = !root.cam-testing; root.cam-test-toggled(root.cam-testing); } }
+                }
+            }
+            // centered 16:9 preview
+            Rectangle {
+                height: Math.floor(root.preview-w / 16px) * 9px + Theme.space-sm;   // whole pixels
+                Rectangle {
+                    width: Math.floor(root.preview-w / 16px) * 16px;
+                    height: Math.floor(root.preview-w / 16px) * 9px;
+                    border-radius: Theme.radius-md;
+                    background: Theme.video-bg;
+                    clip: true;
+                    if root.cam-preview-has: Image { source: root.cam-preview; width: parent.width; height: parent.height; image-fit: contain; }
+                    if !root.cam-preview-has: Text { x: 0; y: 0; width: parent.width; height: parent.height; text: !root.cam-testing ? "Press Test to preview" : root.cam-error != "" ? root.cam-error : "Opening camera..."; wrap: word-wrap; color: root.cam-testing && root.cam-error != "" ? Theme.danger : Theme.text-muted; font-size: Theme.font-sm; horizontal-alignment: center; vertical-alignment: center; }
+                }
+            }
+
+            SectionTitle { text: "Keybinds"; }
+            for k[i] in [
+                { id: "mic", label: root.mic-mode == 1 ? "Push to talk:" : "Toggle microphone:", reset: "Ctrl + Alt + Z" },   // one key: push to talk renames it
+                { id: "speaker", label: "Toggle speaker:", reset: "Ctrl + Alt + X" },
+                { id: "camera", label: "Toggle camera:", reset: "Ctrl + Alt + C" },
+            ]: VerticalLayout {
+                spacing: 2px;
+                HorizontalLayout {
+                    height: root.key-row-h;
+                    spacing: Theme.space-md;
+                    FieldLabel { width: 150px; height: root.key-row-h; text: k.label; }
+                    VerticalLayout {
+                        alignment: center;
+                        KeyBox {
+                            key: i == 0 ? root.key-mic : i == 1 ? root.key-speaker : root.key-camera;
+                            key-changed(t) => { root.keybind-changed(k.id, t); }
+                        }
+                    }
+                    VerticalLayout {
+                        alignment: center;
+                        SmallButton { label: "Clear"; clicked => { root.set-key(k.id, ""); } }
+                    }
+                    VerticalLayout {
+                        alignment: center;
+                        SmallButton { label: "Default"; width: 72px; clicked => { root.set-key(k.id, k.reset); } }
+                    }
+                }
+                if (i == 0 ? root.key-mic-note : i == 1 ? root.key-speaker-note : root.key-camera-note) != "": Text {
+                    text: i == 0 ? root.key-mic-note : i == 1 ? root.key-speaker-note : root.key-camera-note;
+                    color: Theme.danger;
+                    font-size: Theme.font-sm;
+                    wrap: word-wrap;
+                }
+            }
+            }
+
+            SectionTitle { text: "About"; }
+            HorizontalLayout {
+                alignment: start;
+                spacing: Theme.space-md;
+                SmallButton { label: "Credits"; width: 96px; clicked => { root.show-credits = true; } }
+                SmallButton { label: "GitHub"; width: 96px; enabled: root.repo-url != ""; clicked => { root.open-link(root.repo-url); } }
+            }
+        }
+    }
+
+    Scrollbar {
+        x: parent.width - self.width - 2px;
+        y: Theme.header-height + 2px;
+        height: settings-flick.height - 4px;
+        view: settings-flick.height;
+        content: settings-flick.viewport-height;
+        offset <=> settings-flick.viewport-y;
+    }
+
+    // credits are a passing view: leaving Settings closes them
+    property <bool> show-credits;
+    changed shown => { root.show-credits = false; }
+    if root.show-credits: Credits {
+        x: 0;
+        y: 0;
+        width: parent.width;
+        height: parent.height;
+        back => { root.show-credits = false; }
+    }
+}

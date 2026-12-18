@@ -1,0 +1,102 @@
+import { Theme } from "theme.slint";
+import { Scrollbar, SmallButton } from "controls.slint";
+
+// The credits page: a table of the libraries Lancer is built with, shown over the settings page.
+component CreditsRow inherits Rectangle {
+    in property <string> name;
+    in property <string> use;
+    in property <string> license;
+    in property <bool> head: false;
+
+    HorizontalLayout {
+        padding-top: Theme.space-sm;
+        padding-bottom: Theme.space-sm;
+        spacing: Theme.space-md;
+        for cell in [
+            { text: root.name, share: 3 },
+            { text: root.use, share: 4 },
+            { text: root.license, share: 3 },
+        ]: Text {
+            text: cell.text;
+            horizontal-stretch: cell.share;
+            preferred-width: cell.share * 10px;   // the columns split the width the same way in every row
+            min-width: 0px;
+            wrap: word-wrap;
+            color: root.head ? Theme.text-muted : Theme.text-primary;
+            font-size: Theme.font-sm;
+            font-weight: root.head ? 700 : 400;
+        }
+    }
+    Rectangle { y: parent.height - 1px; height: 1px; background: Theme.border; }
+}
+
+export component Credits inherits Rectangle {
+    callback back();
+    property <length> col-w: min(self.width - 2 * Theme.space-md, 640px);
+    background: Theme.bg-chat;
+    TouchArea { }   // keeps clicks off the page behind
+
+    Rectangle {
+        y: 0;
+        height: Theme.header-height;
+        HorizontalLayout {
+            padding-left: Theme.space-md;
+            padding-right: Theme.space-md;
+            spacing: Theme.space-md;
+            Text { text: "Credits"; color: Theme.text-primary; font-size: Theme.font-md; font-weight: 700; vertical-alignment: center; horizontal-stretch: 1; }
+            VerticalLayout {
+                alignment: center;
+                SmallButton { label: "Back"; clicked => { root.back(); } }
+            }
+        }
+        Rectangle { y: parent.height - 1px; height: 1px; background: Theme.border; }
+    }
+
+    flick := Flickable {
+        x: 0;
+        y: Theme.header-height;
+        width: parent.width;
+        height: parent.height - Theme.header-height;
+        viewport-height: table.preferred-height + Theme.space-xl;
+
+        table := VerticalLayout {
+            x: (root.width - root.col-w) / 2;
+            y: 0;
+            width: root.col-w;
+
+            CreditsRow { head: true; name: "Library"; use: "Used for"; license: "License"; }
+            for r in [
+                { name: "Slint", use: "User interface", license: "GPL-3.0, royalty-free or commercial" },
+                { name: "Tokio", use: "Networking runtime", license: "MIT" },
+                { name: "Serde", use: "Saved data", license: "MIT or Apache-2.0" },
+                { name: "snow", use: "Encrypted connections", license: "Apache-2.0 or MIT" },
+                { name: "RustCrypto", use: "Encryption and hashing", license: "MIT or Apache-2.0" },
+                { name: "CPAL", use: "Audio devices", license: "Apache-2.0" },
+                { name: "rodio", use: "Notification sounds", license: "MIT or Apache-2.0" },
+                { name: "Opus, audiopus", use: "Voice codec", license: "BSD-3-Clause, ISC" },
+                { name: "libvpx", use: "Video codec", license: "BSD-3-Clause" },
+                { name: "OpenH264", use: "Video previews", license: "BSD-2-Clause" },
+                { name: "Nokhwa", use: "Camera capture", license: "Apache-2.0" },
+                { name: "XCap", use: "Screen capture", license: "Apache-2.0" },
+                { name: "image", use: "Pictures", license: "MIT or Apache-2.0" },
+                { name: "libwebp", use: "Picture previews", license: "BSD-3-Clause" },
+                { name: "COSMIC Text", use: "Color emoji", license: "MIT or Apache-2.0" },
+                { name: "fontdue", use: "Text rendering", license: "MIT, Apache-2.0 or Zlib" },
+                { name: "tray-icon, global-hotkey", use: "Tray and hotkeys", license: "MIT or Apache-2.0" },
+                { name: "Rusty File Dialogs", use: "File dialogs", license: "MIT" },
+                { name: "arboard", use: "Clipboard", license: "MIT or Apache-2.0" },
+                { name: "notify-rust", use: "Desktop notifications", license: "MIT or Apache-2.0" },
+                { name: "zip", use: "Chat log archives", license: "MIT" },
+            ]: CreditsRow { name: r.name; use: r.use; license: r.license; }
+        }
+    }
+
+    Scrollbar {
+        x: parent.width - self.width - 2px;
+        y: Theme.header-height + 2px;
+        height: flick.height - 4px;
+        view: flick.height;
+        content: flick.viewport-height;
+        offset <=> flick.viewport-y;
+    }
+}
