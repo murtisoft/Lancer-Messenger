@@ -6,7 +6,6 @@ Work in progress LAN messenger for windows, linux, android, built in rust.
 ## Why Lancer?
 * Group/conference calls both audio and video up to 8 people. (p2p bandwidth requirements quickly snowball, so that will be a practical limit.)
 * Mobile ready
-
 * No accounts, no logins.
 * Serverless.
 * Complete privacy.
