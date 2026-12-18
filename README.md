@@ -1,7 +1,8 @@
 ![Co-authored with Claude](https://img.shields.io/badge/Co--authored%20with-Claude-D97757?logo=anthropic&logoColor=white)
 
 ## Notes
-Work in progress LAN messenger for windows, linux, android, built in rust.
+* Work in progress LAN messenger for windows, linux, android, built in rust. 
+* I will be adding releases when it looks ready for end users to mess with.
 
 ## Why Lancer?
 * Group/conference calls both audio and video up to 8 people. (p2p bandwidth requirements quickly snowball, so that will be a practical limit.)
