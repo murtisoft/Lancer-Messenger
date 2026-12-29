@@ -4,26 +4,17 @@ use std::cell::RefCell;
 use std::rc::Rc;
 use std::time::Duration;
 
-use slint::{ComponentHandle, Image, SharedString, Timer, TimerMode};
+use slint::{ComponentHandle, Image, ModelRc, SharedString, Timer, TimerMode, VecModel};
+use unicode_segmentation::UnicodeSegmentation;
 
 use super::input::Edit;
 use super::layout::TextLayout;
-use super::line::{render_line, scroll_to_caret, LineLayout, LineParams};
-use super::multiline::render_text;
+use super::line::LineParams;
+use super::multiline::{layout_text, render_tiles};
 use super::to_slint;
 use crate::{CaretRect, EditState, EmojiBridge, MainWindow, SelRect};
 
 const LINE_FACTOR: f32 = 1.3;
-
-/// The message-box line last drawn: the line callbacks of one frame all ask for the same text.
-struct DrawnLine {
-    key: (String, u32, u32),
-    color: [u8; 3],
-    image: Image,
-    layout: LineLayout,
-}
-
-type LineCache = Rc<RefCell<Option<DrawnLine>>>;
 
 /// Install the message box callbacks and keep `EmojiBridge.scale` in step with the window; the returned
 /// timer must stay alive for as long as the window.
@@ -32,7 +23,7 @@ pub fn wire(ui: &MainWindow) -> Timer {
     bridge.set_scale(ui.window().scale_factor());
     crate::assets::install_emoji(ui);
 
-    wire_line(&bridge);
+    wire_edit(&bridge);
     wire_block(&bridge);
 
     let timer = Timer::default();
@@ -43,25 +34,10 @@ pub fn wire(ui: &MainWindow) -> Timer {
         if bridge.get_scale() != now {
             bridge.set_scale(now);
             crate::assets::install_emoji(&ui); // the icons are drawn per scale
+            super::picker::rescale(now);
         }
     });
     timer
-}
-
-/// The image and layout of a message-box line; `color` None accepts whatever colour is cached.
-fn fetch(cache: &LineCache, text: &str, font: f32, color: Option<[u8; 3]>, scale: f32) -> Option<(Image, LineLayout)> {
-    let key = (text.to_owned(), font.to_bits(), scale.to_bits());
-    if let Some(l) = cache.borrow().as_ref() {
-        if l.key == key && color.map_or(true, |c| c == l.color) {
-            return Some((l.image.clone(), l.layout.clone()));
-        }
-    }
-    let color = color.unwrap_or([255; 3]);
-    let params = LineParams { font_px: font, line_factor: LINE_FACTOR, color, scale };
-    let (img, layout) = render_line(text, &params)?;
-    let image = to_slint(&img);
-    *cache.borrow_mut() = Some(DrawnLine { key, color, image: image.clone(), layout: layout.clone() });
-    Some((image, layout))
 }
 
 /// Text clipboard of the message box (desktop only). One long-lived handle: on X11 the copied text is
@@ -94,7 +70,11 @@ pub(crate) mod clip {
 #[cfg(target_os = "android")]
 pub(crate) mod clip {
     pub fn get() -> Option<String> {
-        None
+        let found = crate::platform::jni::call_string("pasteText").unwrap_or_else(|e| {
+            eprintln!("paste from clipboard failed: {e}");
+            None
+        });
+        found.filter(|t| !t.is_empty())
     }
 
     pub fn set(text: &str) {
@@ -109,6 +89,23 @@ fn copy(e: &Edit) {
     if e.selection().is_some() {
         clip::set(e.selected_text());
     }
+}
+
+/// The bytes a double click at `pos` selects: the word, emoji or run of spaces there. A click just
+/// after a word (its last letter's right half) takes the word.
+fn word_at(text: &str, pos: usize) -> (usize, usize) {
+    let blank = |w: &str| w.trim().is_empty();
+    let mut before: Option<(usize, &str)> = None;
+    for (start, word) in text.split_word_bound_indices() {
+        if pos < start + word.len() {
+            return match before {
+                Some((s, w)) if pos == start && blank(word) && !blank(w) => (s, start),
+                _ => (start, start + word.len()),
+            };
+        }
+        before = Some((start, word));
+    }
+    before.map_or((0, 0), |(s, w)| (s, s + w.len()))
 }
 
 /// Edit `state` with one operation of the message box (see `EmojiBridge.edit`).
@@ -132,6 +129,11 @@ fn apply(state: EditState, op: &str, arg: &str) -> EditState {
         "home" => e.home(select),
         "end" => e.end(select),
         "select-all" => e.select_all(),
+        "select-word" => {
+            let (start, end) = word_at(e.text(), e.cursor());
+            e.set_cursor(start, false);
+            e.set_cursor(end, true);
+        }
         "copy" => copy(&e),
         "cut" => {
             copy(&e);
@@ -147,104 +149,193 @@ fn apply(state: EditState, op: &str, arg: &str) -> EditState {
     EditState { text: e.text().into(), cursor: e.cursor() as i32, anchor: e.anchor() as i32 }
 }
 
-fn wire_line(bridge: &EmojiBridge) {
-    let cache: LineCache = Rc::default();
-    let c = cache.clone();
-    bridge.on_line_image(move |text: SharedString, font: f32, color: slint::Color, scale: f32| {
-        let rgb = [color.red(), color.green(), color.blue()];
-        fetch(&c, &text, font, Some(rgb), scale).map(|(i, _)| i).unwrap_or_default()
-    });
-    let c = cache.clone();
-    bridge.on_line_width(move |text: SharedString, font: f32, scale: f32| {
-        fetch(&c, &text, font, None, scale).map_or(0.0, |(_, l)| l.width())
-    });
-    let c = cache.clone();
-    bridge.on_line_height(move |text: SharedString, font: f32, scale: f32| {
-        fetch(&c, &text, font, None, scale).map_or(0.0, |(_, l)| l.height())
-    });
-    let c = cache.clone();
-    bridge.on_caret_x(move |text: SharedString, byte: i32, font: f32, scale: f32| {
-        fetch(&c, &text, font, None, scale).map_or(0.0, |(_, l)| l.caret_x(byte.max(0) as usize))
-    });
-    let c = cache;
-    bridge.on_offset_at(move |text: SharedString, x: f32, font: f32, scale: f32| {
-        fetch(&c, &text, font, None, scale).map_or(0, |(_, l)| l.offset_at(&text, x) as i32)
-    });
-    bridge.on_scroll_to_caret(scroll_to_caret);
-    bridge.on_edit(|state: EditState, op: SharedString, arg: SharedString| apply(state, &op, &arg));
+const MAX_UNDO: usize = 100;
+
+struct Step {
+    before: EditState,
+    after: EditState,
 }
 
-/// The multi-line message box text last drawn (the callbacks of one frame all ask for the same text).
+/// Undo history of the message box. The text can also change behind its back, so a step is only
+/// used when the current text is the one that step left.
+#[derive(Default)]
+struct History {
+    undo: Vec<Step>,
+    redo: Vec<Step>,
+    typing: bool, // the last step was typed, so the next typed character joins it
+}
+
+impl History {
+    fn record(&mut self, before: EditState, after: EditState, typed: bool) {
+        if before.text == after.text {
+            self.typing = false; // the caret moved: start a new step
+            return;
+        }
+        if self.undo.last().is_some_and(|s| s.after.text != before.text) {
+            self.undo.clear();
+        }
+        self.redo.clear();
+        match self.undo.last_mut() {
+            Some(s) if typed && self.typing && s.after.cursor == before.cursor && before.cursor == before.anchor => s.after = after,
+            _ => {
+                self.undo.push(Step { before, after });
+                if self.undo.len() > MAX_UNDO {
+                    self.undo.remove(0);
+                }
+            }
+        }
+        self.typing = typed;
+    }
+
+    fn undo(&mut self, now: EditState) -> EditState {
+        self.typing = false;
+        match self.undo.pop() {
+            Some(s) if s.after.text == now.text => {
+                let state = s.before.clone();
+                self.redo.push(s);
+                state
+            }
+            _ => {
+                self.undo.clear();
+                now
+            }
+        }
+    }
+
+    fn redo(&mut self, now: EditState) -> EditState {
+        self.typing = false;
+        match self.redo.pop() {
+            Some(s) if s.before.text == now.text => {
+                let state = s.after.clone();
+                self.undo.push(s);
+                state
+            }
+            _ => {
+                self.redo.clear();
+                now
+            }
+        }
+    }
+}
+
+/// `apply` plus the operations on the history: `undo`, `redo` and `reset` (forget it).
+fn edit(history: &mut History, state: EditState, op: &str, arg: &str) -> EditState {
+    // `commit` is the text of the input proxy: empty when its space was deleted, else the space and what was typed
+    let (op, arg) = match op {
+        "commit" if arg.is_empty() => ("backspace", ""),
+        "commit" => ("insert", arg.strip_prefix(' ').unwrap_or(arg)),
+        _ => (op, arg),
+    };
+    match op {
+        "undo" => history.undo(state),
+        "redo" => history.redo(state),
+        "reset" => {
+            *history = History::default();
+            state
+        }
+        _ => {
+            let after = apply(state.clone(), op, arg);
+            let typed = op == "insert" && arg.chars().count() == 1 && !arg.trim().is_empty();
+            history.record(state, after.clone(), typed);
+            after
+        }
+    }
+}
+
+fn wire_edit(bridge: &EmojiBridge) {
+    let history = RefCell::new(History::default());
+    bridge.on_edit(move |state: EditState, op: SharedString, arg: SharedString| edit(&mut history.borrow_mut(), state, &op, &arg));
+}
+
+/// The multi-line message box text last measured (the callbacks of one frame all ask for the same
+/// text), and its bitmap tiles once they were asked for.
 struct Block {
     key: (String, u32, u32, u32),
-    color: [u8; 3],
-    image: Image,
     layout: Rc<TextLayout>,
+    tiles: Option<([u8; 3], ModelRc<Image>)>,
 }
 
 type BlockCache = Rc<RefCell<Option<Block>>>;
 
-/// `wrap` is a width in logical pixels; 0 or less means lines never wrap.
-fn fetch_block(cache: &BlockCache, text: &str, wrap: f32, font: f32, color: Option<[u8; 3]>, scale: f32) -> Option<(Image, Rc<TextLayout>)> {
-    let key = (text.to_owned(), wrap.max(0.0).to_bits(), font.to_bits(), scale.to_bits());
-    if let Some(b) = cache.borrow().as_ref() {
-        if b.key == key && color.map_or(true, |c| c == b.color) {
-            return Some((b.image.clone(), b.layout.clone()));
+fn block_key(text: &str, wrap: f32, font: f32, scale: f32) -> (String, u32, u32, u32) {
+    (text.to_owned(), wrap.max(0.0).to_bits(), font.to_bits(), scale.to_bits())
+}
+
+fn block_params(font: f32, color: [u8; 3], scale: f32) -> LineParams {
+    LineParams { font_px: font, line_factor: LINE_FACTOR, color, scale }
+}
+
+/// The geometry only, so nothing is painted. `wrap` is a width in logical pixels; 0 or less means
+/// lines never wrap.
+fn fetch_layout(cache: &BlockCache, text: &str, wrap: f32, font: f32, scale: f32) -> Option<Rc<TextLayout>> {
+    let key = block_key(text, wrap, font, scale);
+    if let Some(b) = cache.borrow().as_ref().filter(|b| b.key == key) {
+        return Some(b.layout.clone());
+    }
+    let layout = Rc::new(layout_text(text, &block_params(font, [255; 3], scale), (wrap > 0.0).then_some(wrap))?);
+    *cache.borrow_mut() = Some(Block { key, layout: layout.clone(), tiles: None });
+    Some(layout)
+}
+
+/// The bitmap in `color` as tiles of `TILE_H` pixels, top to bottom; `wrap` as in `fetch_layout`.
+fn fetch_tiles(cache: &BlockCache, text: &str, wrap: f32, font: f32, color: [u8; 3], scale: f32) -> Option<ModelRc<Image>> {
+    let key = block_key(text, wrap, font, scale);
+    if let Some((c, tiles)) = cache.borrow().as_ref().filter(|b| b.key == key).and_then(|b| b.tiles.as_ref()) {
+        if *c == color {
+            return Some(tiles.clone());
         }
     }
-    let color = color.unwrap_or([255; 3]);
-    let params = LineParams { font_px: font, line_factor: LINE_FACTOR, color, scale };
-    let (img, layout) = render_text(text, &params, (wrap > 0.0).then_some(wrap))?;
-    let (image, layout) = (to_slint(&img), Rc::new(layout));
-    *cache.borrow_mut() = Some(Block { key, color, image: image.clone(), layout: layout.clone() });
-    Some((image, layout))
+    let (images, layout) = render_tiles(text, &block_params(font, color, scale), (wrap > 0.0).then_some(wrap), false, &[])?;
+    let tiles = ModelRc::new(VecModel::from(images.iter().map(to_slint).collect::<Vec<_>>()));
+    *cache.borrow_mut() = Some(Block { key, layout: Rc::new(layout), tiles: Some((color, tiles.clone())) });
+    Some(tiles)
 }
 
 /// The multi-line geometry callbacks (`emoji/layout.rs`); byte offsets are clamped to the text.
 fn wire_block(bridge: &EmojiBridge) {
     let cache: BlockCache = Rc::default();
     let c = cache.clone();
-    bridge.on_text_image(move |text: SharedString, wrap: f32, font: f32, color: slint::Color, scale: f32| {
+    bridge.on_text_tiles(move |text: SharedString, wrap: f32, font: f32, color: slint::Color, scale: f32| {
         let rgb = [color.red(), color.green(), color.blue()];
-        fetch_block(&c, &text, wrap, font, Some(rgb), scale).map(|(i, _)| i).unwrap_or_default()
+        fetch_tiles(&c, &text, wrap, font, rgb, scale).unwrap_or_default()
     });
     let c = cache.clone();
     bridge.on_text_width(move |text: SharedString, wrap: f32, font: f32, scale: f32| {
-        fetch_block(&c, &text, wrap, font, None, scale).map_or(0.0, |(_, l)| l.width())
+        fetch_layout(&c, &text, wrap, font, scale).map_or(0.0, |l| l.width())
     });
     let c = cache.clone();
     bridge.on_text_height(move |text: SharedString, wrap: f32, font: f32, scale: f32| {
-        fetch_block(&c, &text, wrap, font, None, scale).map_or(0.0, |(_, l)| l.height())
+        fetch_layout(&c, &text, wrap, font, scale).map_or(0.0, |l| l.height())
     });
     let c = cache.clone();
     bridge.on_caret_rect(move |text: SharedString, byte: i32, wrap: f32, font: f32, scale: f32| {
-        let (x, y, height) = fetch_block(&c, &text, wrap, font, None, scale).map_or((0.0, 0.0, 0.0), |(_, l)| l.caret_rect(byte.max(0) as usize));
+        let (x, y, height) = fetch_layout(&c, &text, wrap, font, scale).map_or((0.0, 0.0, 0.0), |l| l.caret_rect(byte.max(0) as usize));
         CaretRect { x, y, height }
     });
     let c = cache.clone();
     bridge.on_selection_rects(move |text: SharedString, a: i32, b: i32, wrap: f32, font: f32, scale: f32| {
-        let rects = fetch_block(&c, &text, wrap, font, None, scale).map(|(_, l)| l.selection_rects(a.max(0) as usize, b.max(0) as usize)).unwrap_or_default();
+        let rects = fetch_layout(&c, &text, wrap, font, scale).map(|l| l.selection_rects(a.max(0) as usize, b.max(0) as usize)).unwrap_or_default();
         let rects: Vec<SelRect> = rects.into_iter().map(|(x, y, width, height)| SelRect { x, y, width, height }).collect();
         slint::ModelRc::new(slint::VecModel::from(rects))
     });
     let c = cache.clone();
     bridge.on_hit_offset(move |text: SharedString, x: f32, y: f32, wrap: f32, font: f32, scale: f32| {
-        fetch_block(&c, &text, wrap, font, None, scale).map_or(0, |(_, l)| l.offset_at(&text, x, y) as i32)
+        fetch_layout(&c, &text, wrap, font, scale).map_or(0, |l| l.offset_at(&text, x, y) as i32)
     });
     let c = cache.clone();
     bridge.on_move_vertical(move |text: SharedString, byte: i32, dir: i32, goal_x: f32, wrap: f32, font: f32, scale: f32| {
         let byte = (byte.max(0) as usize).min(text.len());
-        fetch_block(&c, &text, wrap, font, None, scale).map_or(byte as i32, |(_, l)| l.vertical(&text, byte, dir, goal_x) as i32)
+        fetch_layout(&c, &text, wrap, font, scale).map_or(byte as i32, |l| l.vertical(&text, byte, dir, goal_x) as i32)
     });
     let c = cache.clone();
     bridge.on_line_start(move |text: SharedString, byte: i32, wrap: f32, font: f32, scale: f32| {
         let byte = (byte.max(0) as usize).min(text.len());
-        fetch_block(&c, &text, wrap, font, None, scale).map_or(0, |(_, l)| l.line_start(byte) as i32)
+        fetch_layout(&c, &text, wrap, font, scale).map_or(0, |l| l.line_start(byte) as i32)
     });
     let c = cache;
     bridge.on_line_end(move |text: SharedString, byte: i32, wrap: f32, font: f32, scale: f32| {
         let byte = (byte.max(0) as usize).min(text.len());
-        fetch_block(&c, &text, wrap, font, None, scale).map_or(text.len() as i32, |(_, l)| l.line_end_of(&text, byte) as i32)
+        fetch_layout(&c, &text, wrap, font, scale).map_or(text.len() as i32, |l| l.line_end_of(&text, byte) as i32)
     });
 }
 
@@ -254,6 +345,16 @@ mod tests {
 
     fn state(text: &str, cursor: i32, anchor: i32) -> EditState {
         EditState { text: text.into(), cursor, anchor }
+    }
+
+    #[test]
+    fn undo_removes_typed_text_in_one_step_and_redo_restores_it() {
+        let mut h = History::default();
+        let a = edit(&mut h, state("", 0, 0), "insert", "a");
+        let ab = edit(&mut h, a, "insert", "b");
+        let undone = edit(&mut h, ab, "undo", "");
+        assert_eq!(undone.text.as_str(), "");
+        assert_eq!(edit(&mut h, undone, "redo", "").text.as_str(), "ab");
     }
 
     #[test]
@@ -272,6 +373,13 @@ mod tests {
     fn shift_left_selects() {
         let s = apply(state("ab", 2, 2), "left", "shift");
         assert_eq!((s.cursor, s.anchor), (1, 2));
+    }
+
+    #[test]
+    fn double_click_selects_the_word_under_or_before_the_caret() {
+        assert_eq!(word_at("one two", 5), (4, 7));
+        assert_eq!(word_at("one two", 3), (0, 3));
+        assert_eq!(word_at("one two", 7), (4, 7));
     }
 
     #[test]

@@ -10,6 +10,7 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.media.AudioAttributes
+import android.media.AudioDeviceCallback
 import android.media.AudioDeviceInfo
 import android.media.AudioFocusRequest
 import android.media.AudioManager
@@ -39,9 +40,10 @@ object Bridge {
     private const val CALLS = "calls"
     private const val PICK_KEEP_MS = 24L * 60 * 60 * 1000   // picked copies older than this are deleted
     private const val TARGET = "lancer.target"
-    private var nextNotification = 1000
     private var focusRequest: AudioFocusRequest? = null
     private var modeBefore = AudioManager.MODE_NORMAL
+    private var deviceWatcher: AudioDeviceCallback? = null
+    private var scoStarted = false
 
     /** Result of the last file picker: "file:<path>" or "image:<path>" of the copy in the cache, until taken. */
     @Volatile private var picked: String? = null
@@ -58,6 +60,13 @@ object Bridge {
             val clipboard = activity.getSystemService(Context.CLIPBOARD_SERVICE) as? android.content.ClipboardManager
             clipboard?.setPrimaryClip(android.content.ClipData.newPlainText("Lancer", text))
         }
+    }
+
+    /** The plain text on the system clipboard, else null. Android only lets the focused app read it. */
+    @JvmStatic
+    fun pasteText(context: Context): String? {
+        val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as? android.content.ClipboardManager
+        return clipboard?.primaryClip?.takeIf { it.itemCount > 0 }?.getItemAt(0)?.text?.toString()
     }
 
     /** Smoke test for the JNI path (`call_bridge`). */
@@ -90,6 +99,7 @@ object Bridge {
 
     @JvmStatic
     @Synchronized
+    @Suppress("UNUSED_PARAMETER") // Rust passes the context to every method
     fun releaseMulticastLock(context: Context) {
         multicastLock?.let { if (it.isHeld) it.release() }
         multicastLock = null
@@ -156,6 +166,7 @@ object Bridge {
     /** The picked file as "kind:path" (a copy in the cache, because content:// links cannot be read as paths), once; else null. */
     @JvmStatic
     @Synchronized
+    @Suppress("UNUSED_PARAMETER") // Rust passes the context to every method
     fun takePicked(context: Context): String? = picked.also { picked = null }
 
     /** Called by [LancerActivity] for every activity result. */
@@ -172,7 +183,8 @@ object Bridge {
                 }
                 val dir = File(context.cacheDir, "picked/" + System.currentTimeMillis()).apply { mkdirs() }
                 val copy = File(dir, File(name).name)
-                context.contentResolver.openInputStream(uri)?.use { input -> copy.outputStream().use { input.copyTo(it) } }
+                val stream = context.contentResolver.openInputStream(uri) ?: throw java.io.IOException("no stream for $uri")
+                stream.use { input -> copy.outputStream().use { input.copyTo(it) } }
                 synchronized(this) { picked = kind + ":" + copy.absolutePath }
             } catch (e: Exception) {
                 android.util.Log.w("Lancer", "could not copy the picked file", e)
@@ -180,11 +192,26 @@ object Bridge {
         }.start()
     }
 
-    /** Create the two notification channels once: Messages and Calls (the keep-alive notice has its own, made by [KeepAliveService]). */
-    private fun ensureChannels(manager: NotificationManager) {
-        if (manager.getNotificationChannel(MESSAGES) != null) return
-        manager.createNotificationChannel(NotificationChannel(MESSAGES, "Messages", NotificationManager.IMPORTANCE_HIGH))
-        manager.createNotificationChannel(NotificationChannel(CALLS, "Calls", NotificationManager.IMPORTANCE_HIGH))
+    /** A translated notification text saved by [setLabels], else the English `fallback`. */
+    fun label(context: Context, key: String, fallback: String): String =
+        context.getSharedPreferences("labels", Context.MODE_PRIVATE).getString(key, null) ?: fallback
+
+    /** Save the translated notification texts and rename the channels; the keep-alive notice uses them when next started. */
+    @JvmStatic
+    @Synchronized
+    fun setLabels(context: Context, messages: String, calls: String, background: String, running: String) {
+        context.getSharedPreferences("labels", Context.MODE_PRIVATE).edit()
+            .putString("messages", messages).putString("calls", calls)
+            .putString("background", background).putString("running", running)
+            .apply()
+        context.getSystemService(NotificationManager::class.java)?.let { ensureChannels(context, it) }
+    }
+
+    /** Create the two notification channels: Messages and Calls (the keep-alive notice has its own, made by [KeepAliveService]). */
+    private fun ensureChannels(context: Context, manager: NotificationManager) {
+        // creating an existing channel again only updates its name
+        manager.createNotificationChannel(NotificationChannel(MESSAGES, label(context, "messages", "Messages"), NotificationManager.IMPORTANCE_HIGH))
+        manager.createNotificationChannel(NotificationChannel(CALLS, label(context, "calls", "Calls"), NotificationManager.IMPORTANCE_HIGH))
     }
 
     /**
@@ -199,7 +226,7 @@ object Bridge {
             context.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
         ) return
         val manager = context.getSystemService(NotificationManager::class.java) ?: return
-        ensureChannels(manager)
+        ensureChannels(context, manager)
         val calls = channel == CALLS
         val builder = Notification.Builder(context, if (calls) CALLS else MESSAGES)
             .setSmallIcon(R.drawable.ic_stat)
@@ -207,7 +234,10 @@ object Bridge {
             .setContentText(body)
             .setAutoCancel(true)
         if (calls) builder.setCategory(Notification.CATEGORY_CALL)
-        val id = nextNotification++
+        // saved, so that a restarted process does not replace notifications still shown
+        val prefs = context.getSharedPreferences("notifications", Context.MODE_PRIVATE)
+        val id = prefs.getInt("next", 1000)
+        prefs.edit().putInt("next", id + 1).apply()
         val open = Intent(context, LancerActivity::class.java)
             .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
             .putExtra(TARGET, target)
@@ -236,6 +266,7 @@ object Bridge {
 
     /** The target of a tapped notification, once; else null. */
     @JvmStatic
+    @Suppress("UNUSED_PARAMETER") // Rust passes the context to every method
     fun takeOpenTarget(context: Context): String? = openTarget.also { openTarget = null }
 
     /** Start (or update) the keep-alive foreground service; `microphone` is true while a call is running. */
@@ -256,15 +287,15 @@ object Bridge {
 
     /**
      * Height in pixels of the status/navigation bars and display cutout that the content view does not
-     * already avoid, as "top,bottom". The keyboard is not counted: with adjustResize the content view
+     * already avoid, as [top, bottom]. The keyboard is not counted: with adjustResize the content view
      * shrinks above it, which also takes the navigation bar out of the bottom value.
      */
     @JvmStatic
     @Suppress("DEPRECATION")
-    fun safeInsets(context: Context): String {
-        val activity = context as? Activity ?: return "0,0"
+    fun safeInsets(context: Context): IntArray {
+        val activity = context as? Activity ?: return intArrayOf(0, 0)
         val decor = activity.window.decorView
-        val insets = decor.rootWindowInsets ?: return "0,0"
+        val insets = decor.rootWindowInsets ?: return intArrayOf(0, 0)
         var top = insets.systemWindowInsetTop
         var bottom = insets.systemWindowInsetBottom
         if (Build.VERSION.SDK_INT >= 30) {
@@ -272,12 +303,12 @@ object Bridge {
             top = bars.top
             bottom = bars.bottom
         }
-        val content = activity.findViewById<View>(android.R.id.content) ?: return "0,0"
+        val content = activity.findViewById<View>(android.R.id.content) ?: return intArrayOf(0, 0)
         val where = IntArray(2)
         content.getLocationInWindow(where)
         val coveredTop = where[1]
         val coveredBottom = decor.height - (where[1] + content.height)
-        return "${maxOf(0, top - coveredTop)},${maxOf(0, bottom - maxOf(0, coveredBottom))}"
+        return intArrayOf(maxOf(0, top - coveredTop), maxOf(0, bottom - maxOf(0, coveredBottom)))
     }
 
     private fun headsetConnected(audio: AudioManager): Boolean = audio.getDevices(AudioManager.GET_DEVICES_OUTPUTS).any {
@@ -293,6 +324,7 @@ object Bridge {
      */
     @JvmStatic
     @Synchronized
+    @Suppress("DEPRECATION") // isSpeakerphoneOn, before Android 12
     fun setCallAudio(context: Context, on: Boolean) {
         val audio = context.getSystemService(AudioManager::class.java) ?: return
         if (on) {
@@ -310,12 +342,65 @@ object Bridge {
                 focusRequest = request
             }
             audio.mode = AudioManager.MODE_IN_COMMUNICATION
-            audio.isSpeakerphoneOn = !headsetConnected(audio)   // a connected headset keeps the call
+            routeCall(audio)
+            if (deviceWatcher == null) {
+                // a headset connected or removed during the call moves the sound
+                val watcher = object : AudioDeviceCallback() {
+                    override fun onAudioDevicesAdded(added: Array<out AudioDeviceInfo>) = reroute(audio)
+                    override fun onAudioDevicesRemoved(removed: Array<out AudioDeviceInfo>) = reroute(audio)
+                }
+                audio.registerAudioDeviceCallback(watcher, android.os.Handler(android.os.Looper.getMainLooper()))
+                deviceWatcher = watcher
+            }
         } else {
             focusRequest?.let { audio.abandonAudioFocusRequest(it) }
             focusRequest = null
-            audio.isSpeakerphoneOn = false
+            deviceWatcher?.let { audio.unregisterAudioDeviceCallback(it) }
+            deviceWatcher = null
+            if (Build.VERSION.SDK_INT >= 31) {
+                audio.clearCommunicationDevice()
+            } else {
+                setSco(audio, false)
+                audio.isSpeakerphoneOn = false
+            }
             audio.mode = modeBefore
         }
+    }
+
+    @Synchronized
+    private fun reroute(audio: AudioManager) {
+        if (focusRequest != null) routeCall(audio)
+    }
+
+    /** A connected headset (wired first, then Bluetooth) gets the call, else the loudspeaker. */
+    @Suppress("DEPRECATION")
+    private fun routeCall(audio: AudioManager) {
+        if (Build.VERSION.SDK_INT >= 31) {
+            val order = intArrayOf(
+                AudioDeviceInfo.TYPE_WIRED_HEADSET, AudioDeviceInfo.TYPE_WIRED_HEADPHONES,
+                AudioDeviceInfo.TYPE_USB_HEADSET, AudioDeviceInfo.TYPE_BLE_HEADSET,
+                AudioDeviceInfo.TYPE_BLUETOOTH_SCO, AudioDeviceInfo.TYPE_BUILTIN_SPEAKER,
+            )
+            val devices = audio.availableCommunicationDevices
+            val device = order.asList().firstNotNullOfOrNull { type -> devices.firstOrNull { it.type == type } }
+            if (device != null) audio.setCommunicationDevice(device)
+        } else {
+            val outputs = audio.getDevices(AudioManager.GET_DEVICES_OUTPUTS)
+            val wired = outputs.any {
+                it.type == AudioDeviceInfo.TYPE_WIRED_HEADSET || it.type == AudioDeviceInfo.TYPE_WIRED_HEADPHONES ||
+                    it.type == AudioDeviceInfo.TYPE_USB_HEADSET
+            }
+            setSco(audio, !wired && outputs.any { it.type == AudioDeviceInfo.TYPE_BLUETOOTH_SCO })
+            audio.isSpeakerphoneOn = !headsetConnected(audio)
+        }
+    }
+
+    /** Before Android 12 the Bluetooth headset link (SCO) has to be started by hand. */
+    @Suppress("DEPRECATION")
+    private fun setSco(audio: AudioManager, on: Boolean) {
+        if (on == scoStarted) return
+        if (on) audio.startBluetoothSco() else audio.stopBluetoothSco()
+        audio.isBluetoothScoOn = on
+        scoStarted = on
     }
 }

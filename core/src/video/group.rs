@@ -10,7 +10,7 @@ use std::{
         atomic::{AtomicBool, Ordering},
         Arc, Mutex,
     },
-    time::{Duration, Instant},
+    time::Duration,
 };
 
 use tokio::{
@@ -22,14 +22,19 @@ use tokio::{
 use super::{
     fanout::Fanout,
     i420::{VIDEO_H, VIDEO_W},
-    playback::Playback,
-    session::{receive_loop, Counters, VideoKeys},
+    session::{receive_loop, Counters, VideoKeys, VideoStats},
     slot::FrameSlot,
 };
 use crate::identity::UserId;
 
 /// 30 frames per second.
 const SEND_EVERY: Duration = Duration::from_millis(33);
+/// A large picture (keyframe) goes out in bursts of this many packets per link (under 40 KB, so it
+/// fits a 64 KB socket buffer), with a pause between bursts.
+const BURST: usize = 32;
+const BURST_GAP: Duration = Duration::from_millis(5);
+/// Requested receive buffer (the OS may cap it).
+const RECV_BUFFER: usize = 1 << 20;
 
 struct Link {
     socket: Arc<UdpSocket>,
@@ -37,6 +42,7 @@ struct Link {
     keys: Arc<VideoKeys>,
     /// We lost a frame of this peer and want a keyframe from them.
     need_key: Arc<AtomicBool>,
+    counters: Arc<Counters>,
     recv: JoinHandle<()>,
 }
 
@@ -69,9 +75,12 @@ impl GroupVideo {
                 let mut seen = 0u64;
                 loop {
                     tick.tick().await;
+                    if links.lock().unwrap().is_empty() {
+                        continue; // nobody yet: leave the picture for the first link
+                    }
                     let Some((seq, frame)) = outgoing.take_newer(seen) else { continue };
                     seen = seq;
-                    let targets: Vec<_> = links.lock().unwrap().values().map(|l| (l.socket.clone(), l.addr, l.keys.clone())).collect();
+                    let targets: Vec<_> = links.lock().unwrap().values().map(|l| (l.socket.clone(), l.addr, l.keys.clone(), l.counters.clone())).collect();
                     if targets.is_empty() || !sending.load(Ordering::Relaxed) {
                         continue; // nobody to send to, or camera off
                     }
@@ -89,15 +98,19 @@ impl GroupVideo {
                         }
                         Err(_) => continue,
                     };
-                    if out.keyframe {
-                        // diagnosis (19.6): big keyframes go out back to back; the receivers' logs show what survived
-                        let bytes: usize = out.packets.iter().map(|p| p.chunk.len()).sum();
-                        crate::debuglog::info(format!("video tx keyframe {}: {} packets, {bytes} bytes, {} links", out.frame_id, out.packets.len(), targets.len()));
-                    }
-                    for (socket, addr, keys) in targets {
-                        for bytes in out.seal(&keys) {
-                            let _ = socket.send_to(&bytes, addr).await;
+                    let sealed: Vec<_> = targets.into_iter().map(|(socket, addr, keys, counters)| (socket, addr, out.seal(&keys), counters)).collect();
+                    for start in (0..out.packets.len()).step_by(BURST) {
+                        if start > 0 {
+                            tokio::time::sleep(BURST_GAP).await;
                         }
+                        for (socket, addr, datagrams, _) in &sealed {
+                            for bytes in datagrams.iter().skip(start).take(BURST) {
+                                let _ = socket.send_to(bytes, *addr).await;
+                            }
+                        }
+                    }
+                    for (.., counters) in &sealed {
+                        counters.sent();
                     }
                 }
             }
@@ -107,20 +120,22 @@ impl GroupVideo {
 
     /// Start talking video with `peer`: their pictures go into `incoming`. Replaces an older link to the same peer.
     pub fn add_link(&self, peer: UserId, socket: UdpSocket, addr: SocketAddr, keys: Arc<VideoKeys>, incoming: FrameSlot) {
+        if let Err(e) = socket2::SockRef::from(&socket).set_recv_buffer_size(RECV_BUFFER) {
+            tracing::debug!("video receive buffer not enlarged: {e}");
+        }
         let socket = Arc::new(socket);
         let need_key = Arc::new(AtomicBool::new(false));
+        let counters = Arc::new(Counters::default());
         let recv = tokio::spawn(receive_loop(
             socket.clone(),
             addr,
             keys.clone(),
             incoming,
-            Arc::new(Mutex::new(Playback::default())),
             need_key.clone(),
-            Arc::new(Counters::default()),
-            Instant::now(),
+            counters.clone(),
         ));
         self.key_wanted.store(true, Ordering::Relaxed); // the newcomer needs a keyframe to start
-        if let Some(old) = self.links.lock().unwrap().insert(peer, Link { socket, addr, keys, need_key, recv }) {
+        if let Some(old) = self.links.lock().unwrap().insert(peer, Link { socket, addr, keys, need_key, counters, recv }) {
             old.recv.abort();
         }
     }
@@ -129,6 +144,12 @@ impl GroupVideo {
         if let Some(old) = self.links.lock().unwrap().remove(peer) {
             old.recv.abort();
         }
+    }
+
+    /// Counters of the link to `peer`.
+    pub fn stats(&self, peer: &UserId) -> Option<VideoStats> {
+        let links = self.links.lock().unwrap();
+        links.get(peer).map(|l| l.counters.snapshot())
     }
 
     /// Camera on / off; coming back on makes the next picture a keyframe.

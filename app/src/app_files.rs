@@ -4,67 +4,88 @@ use std::path::PathBuf;
 
 use lancer_core::{identity::UserId, model::ChatId};
 
-use crate::{chat_model::{format_time, Line}, transfers::GroupSend, App};
+use crate::{chat_model::{format_time, Line}, group_send::GroupSend, transfers::offer_ticks, App};
+
+/// The chat line of a file card: `id` is the transfer, the group send or the `Preparing...` token.
+fn card_line(from: UserId, id: uuid::Uuid, outgoing: bool) -> Line {
+    let now = chrono::Local::now();
+    Line { id, from, name: None, text: String::new(), time: format_time(now), day: now.date_naive(), outgoing, file: Some(id), system: false }
+}
 
 impl App {
-    /// We offered a file: remember it and show its card in that chat.
-    pub(crate) fn file_offered(&mut self, peer: UserId, id: uuid::Uuid, name: String, size: u64, path: PathBuf) {
+    /// A file is about to be sent (a snippet is being saved, the file hashed): show its card at once with
+    /// `Preparing...`. Returns the card's token for `file_offered` / `group_file_offered` / `preparing_failed`.
+    pub(crate) fn file_preparing(&mut self, chat: ChatId, name: String) -> uuid::Uuid {
+        let token = uuid::Uuid::new_v4();
+        let line = card_line(self.me.id.clone(), token, true);
+        self.preparing.insert(token, (name, None));
+        self.add_line(chat, line);
+        token
+    }
+
+    /// Preparing the file failed: the card stays and says why.
+    pub(crate) fn preparing_failed(&mut self, chat: &ChatId, token: uuid::Uuid, reason: String) {
+        if let Some(p) = self.preparing.get_mut(&token) {
+            p.1 = Some(reason);
+        }
+        self.refresh_line(chat, |l| l.id == token);
+    }
+
+    /// The offer is made: the real card takes the place of the `Preparing...` card `token` (at the end of the
+    /// chat when that card is gone).
+    fn place_card(&mut self, chat: ChatId, token: uuid::Uuid, line: Line) {
+        self.preparing.remove(&token);
+        let id = line.id;
+        let at = self.chats.get(&chat).and_then(|ls| ls.iter().position(|l| l.id == token));
+        match at {
+            Some(i) => {
+                if let Some(ls) = self.chats.get_mut(&chat) {
+                    ls[i] = line;
+                }
+                self.refresh_line(&chat, |l| l.id == id);
+            }
+            None => self.add_line(chat, line),
+        }
+    }
+
+    /// We offered a file: remember it and show its card in that chat (in place of the `Preparing...` card `token`).
+    pub(crate) fn file_offered(&mut self, peer: UserId, id: uuid::Uuid, name: String, size: u64, path: PathBuf, token: uuid::Uuid) {
         self.transfers.add_outgoing(peer.clone(), id, name, size, path);
-        let line = Line {
-            id,
-            from: self.me.id.clone(),
-            name: None,
-            text: String::new(),
-            time: format_time(chrono::Local::now()),
-            day: chrono::Local::now().date_naive(),
-            outgoing: true,
-            file: Some(id),
-            system: false,
-        };
-        self.add_line(ChatId::Direct(peer), line);
+        let line = card_line(self.me.id.clone(), id, true);
+        self.place_card(ChatId::Direct(peer), token, line);
     }
 
     /// We offered one file to several group chat members (`send_file_to_many`): register the transfers and
     /// show one combined card in the group chat.
-    pub(crate) fn group_file_offered(&mut self, send: GroupSend, share: uuid::Uuid) {
+    pub(crate) fn group_file_offered(&mut self, send: GroupSend, share: uuid::Uuid, token: uuid::Uuid) {
         let batch = uuid::Uuid::new_v4();
         for (peer, id) in send.offered() {
             self.transfers.add_outgoing(peer, id, send.name.clone(), send.size, send.path.clone());
             self.transfer_batch.insert(id, batch);
         }
-        let now = chrono::Local::now();
-        let line = Line {
-            id: batch,
-            from: self.me.id.clone(),
-            name: None,
-            text: String::new(),
-            time: format_time(now),
-            day: now.date_naive(),
-            outgoing: true,
-            file: Some(batch),
-            system: false,
-        };
+        let line = card_line(self.me.id.clone(), batch, true);
         let chat = ChatId::GroupChat(send.group);
         self.group_shares.insert(batch, share);
         self.group_sends.insert(batch, send);
-        self.add_line(chat, line);
+        self.place_card(chat, token, line);
+        self.save_group_card_if_done(batch); // every offer may have failed already
+    }
+
+    /// When every transfer of the group send `batch` has ended, save its card in the group chat's history (once).
+    pub(crate) fn save_group_card_if_done(&self, batch: uuid::Uuid) {
+        let Some(g) = self.group_sends.get(&batch) else { return };
+        let s = g.summary(&self.transfers);
+        if !s.finished || !g.mark_saved() {
+            return;
+        }
+        let ticks = offer_ticks(s.peers.iter().map(|p| (p.state, p.offer_acked)));
+        self.engine.save_group_card(g.group, batch, g.name.clone(), g.size, g.path.clone(), s.saved_status(), ticks);
     }
 
     /// A peer offered us a file (`transfers` already knows it): put its card in their chat. It counts
     /// as unread like a message when that chat is not open and visible.
     pub(crate) fn file_offer_received(&mut self, from: UserId, id: uuid::Uuid) {
-        let now = chrono::Local::now();
-        let line = Line {
-            id,
-            from: from.clone(),
-            name: None,
-            text: String::new(),
-            time: format_time(now),
-            day: now.date_naive(),
-            outgoing: false,
-            file: Some(id),
-            system: false,
-        };
+        let line = card_line(from.clone(), id, false);
         let chat = self.file_chats.get(&id).cloned().unwrap_or(ChatId::Direct(from));
         self.add_line(chat, line);
     }
@@ -96,5 +117,12 @@ impl App {
     pub(crate) fn refresh_file(&self, peer: &UserId, id: uuid::Uuid) {
         let chat = self.file_chats.get(&id).cloned().unwrap_or_else(|| ChatId::Direct(peer.clone()));
         self.refresh_line(&chat, |l| l.file == Some(id));
+        // a group send: its combined card in the group chat shows this transfer too
+        if let Some(batch) = self.transfer_batch.get(&id).copied() {
+            if let Some(group) = self.group_sends.get(&batch).map(|g| g.group) {
+                self.refresh_line(&ChatId::GroupChat(group), |l| l.file == Some(batch));
+            }
+            self.save_group_card_if_done(batch);
+        }
     }
 }

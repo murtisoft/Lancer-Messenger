@@ -43,11 +43,6 @@ impl VoiceGate {
         self.open
     }
 
-    /// Whether the gate is open as of the last `update`.
-    pub fn is_open(&self) -> bool {
-        self.open
-    }
-
     /// Close the gate at once (voice activity switched off, a new call).
     pub fn reset(&mut self) {
         self.quiet_ms = self.hold_ms;
@@ -73,10 +68,10 @@ mod tests {
     #[test]
     fn a_loud_block_opens_the_gate_at_once_and_a_quiet_one_keeps_it_closed() {
         let mut g = VoiceGate::default();
-        assert!(!g.is_open());
+        assert!(!g.open);
         assert!(!g.update(amp(-50.0), 0.5, 10), "-50 dB is below the knob in the middle (-30 dB)");
         assert!(g.update(amp(-20.0), 0.5, 10));
-        assert!(g.is_open());
+        assert!(g.open);
     }
 
     #[test]
@@ -127,7 +122,7 @@ mod tests {
         let mut g = VoiceGate::default();
         assert!(g.update(amp(-10.0), 0.5, 10));
         g.reset();
-        assert!(!g.is_open());
+        assert!(!g.open);
         assert!(!g.update(amp(-50.0), 0.5, 10), "no hold left after a reset");
     }
 }

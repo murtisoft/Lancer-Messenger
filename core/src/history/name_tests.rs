@@ -6,7 +6,10 @@ use std::fs;
 use chrono::{Local, NaiveDate, TimeZone};
 use uuid::Uuid;
 
-use super::*;
+use super::{
+    file_tests::{temp_history, TempHistory},
+    *,
+};
 use crate::identity::UserId;
 
 const BOB: &str = "AA:BB:CC:DD:EE:FF@bob";
@@ -24,8 +27,8 @@ fn oct(day: u32) -> NaiveDate {
     NaiveDate::from_ymd_opt(2026, 10, day).unwrap()
 }
 
-fn hist() -> History {
-    History::new(std::env::temp_dir().join(format!("lancer-names-{}", Uuid::new_v4())).join("ChatLogs"))
+fn hist() -> TempHistory {
+    temp_history(Some("ChatLogs"))
 }
 
 fn said(chat: &ChatId, from: &str, day: u32) -> Message {
@@ -38,10 +41,6 @@ fn names(h: &History) -> Vec<String> {
     let mut v: Vec<String> = fs::read_dir(h.dir()).unwrap().flatten().map(|e| e.file_name().to_string_lossy().into_owned()).collect();
     v.sort();
     v
-}
-
-fn cleanup(h: &History) {
-    fs::remove_dir_all(h.dir().parent().unwrap()).ok();
 }
 
 /// A group chat of host `host` with the automatic name `name`, with one message on `day`.
@@ -77,7 +76,6 @@ fn a_renamed_peer_renames_the_shown_days_only_and_the_chat_is_still_found() {
     h.append(&chat, "Robert", &said(&chat, BOB, 12), "Robert", false).unwrap();
     assert_eq!(names(&h).len(), 4);
     assert!(names(&h).contains(&format!("Robert_2026-10-13_{BOB_ID}.html")));
-    cleanup(&h);
 }
 
 #[test]
@@ -89,7 +87,6 @@ fn the_name_is_fixed_on_first_sight_after_a_start() {
     let again = History::new(h.dir().clone());
     assert_eq!(again.sync_file_names_on(&chat, "Robert", oct(12)), 1);
     assert_eq!(names(&again), [format!("Robert_2026-10-12_{BOB_ID}.html")]);
-    cleanup(&h);
 }
 
 #[test]
@@ -101,7 +98,6 @@ fn a_file_name_that_is_taken_is_not_overwritten() {
     fs::write(h.dir().join(format!("Robert_2026-10-12_{BOB_ID}.html")), "x").unwrap();
     assert_eq!(h.sync_file_names_on(&chat, "Robert", oct(12)), 0, "kept, not overwritten");
     assert_eq!(fs::read_to_string(h.dir().join(format!("Robert_2026-10-12_{BOB_ID}.html"))).unwrap(), "x");
-    cleanup(&h);
 }
 
 #[test]
@@ -116,7 +112,6 @@ fn group_files_follow_the_host_name_and_keep_number_and_id() {
     let html = fs::read_to_string(h.path_for_day(&chat, oct(12))).unwrap();
     assert!(!html.contains("Amelia"), "the page title of a group chat is its own name");
     assert_eq!(h.load_from(&chat, None, oct(12)).unwrap().len(), 1);
-    cleanup(&h);
 }
 
 #[test]
@@ -138,5 +133,4 @@ fn the_next_group_number_counts_the_hosts_files_of_that_day() {
     h.set_group_name(g, "Group chat");
     let name = h.path_for_day(&ChatId::GroupChat(g), oct(12)).file_name().unwrap().to_string_lossy().into_owned();
     assert_eq!(name, format!("Amy_Grp5_2026-10-12_{}.html", group_id(&g)));
-    cleanup(&h);
 }

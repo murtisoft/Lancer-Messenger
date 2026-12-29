@@ -3,7 +3,8 @@ resolver = "2"
 members = ["core", "app"]
 
 [workspace.package]
-version = "0.1.0"
+# The app version, year.counter.0 (Cargo needs three parts); the app shows year.counter. `lancer-core` has its own.
+version = "2026.1185.0"
 edition = "2021"
 rust-version = "1.85"
 license = "MIT"

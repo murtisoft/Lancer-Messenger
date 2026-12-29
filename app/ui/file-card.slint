@@ -1,28 +1,7 @@
+import { Tr } from "tr.slint";
 import { Icons } from "icons.slint";
 import { Theme } from "theme.slint";
-
-// A small button of the card: the accent colour when `primary`, grey otherwise. Set `width`/`height` where used.
-component CardButton inherits Rectangle {
-    in property <string> label;
-    in property <bool> primary: false;
-    callback clicked();
-
-    border-radius: Theme.radius-md;
-    background: touch.has-hover ? (root.primary ? Theme.accent-hover : Theme.bg-hover) : (root.primary ? Theme.accent : Theme.bg-selected);
-    Text {
-        x: 0;
-        y: 0;
-        width: parent.width;
-        height: parent.height;
-        text: root.label;
-        color: root.primary ? Theme.text-on-accent : Theme.text-primary;
-        font-size: Theme.font-sm;
-        font-weight: root.primary ? 700 : 400;
-        horizontal-alignment: center;
-        vertical-alignment: center;
-    }
-    touch := TouchArea { clicked => { root.clicked(); } }
-}
+import { FilledButton, SmallButton } from "controls.slint";
 
 // A file transfer shown inside the message list: name, "size · status", and a progress bar while
 // the transfer is running (percent < 0 hides the bar).
@@ -54,7 +33,7 @@ export component FileCard inherits Rectangle {
     border-width: 1px;
     border-color: Theme.border;
 
-    TouchArea { enabled: root.details != ""; clicked => { root.expanded = !root.expanded; } }
+    TouchArea { enabled: root.details != ""; mouse-cursor: self.enabled ? MouseCursor.pointer : MouseCursor.default; clicked => { root.expanded = !root.expanded; } }
 
     row := HorizontalLayout {
         padding: Theme.space-md;
@@ -86,20 +65,20 @@ export component FileCard inherits Rectangle {
             if root.offer: HorizontalLayout {
                 spacing: Theme.space-sm;
                 alignment: start;
-                CardButton { width: 80px; height: 30px; label: "Accept"; primary: true; clicked => { root.accept(); } }
-                CardButton { width: 80px; height: 30px; label: "Decline"; clicked => { root.decline(); } }
+                FilledButton { label: Tr.t("Accept", @tr("Accept")); tint: Theme.accent; clicked => { root.accept(); } }
+                SmallButton { height: Theme.touch ? 44px : 32px; label: Tr.t("Decline", @tr("Decline")); clicked => { root.decline(); } }
             }
             if root.done: HorizontalLayout {
                 spacing: Theme.space-sm;
                 alignment: start;
-                CardButton { width: 70px; height: 30px; label: "Open"; primary: true; clicked => { root.open(); } }
-                CardButton { width: 120px; height: 30px; label: "Show in folder"; clicked => { root.show(); } }
+                FilledButton { min-size: 70px; label: Tr.t("Open", @tr("Open")); tint: Theme.accent; clicked => { root.open(); } }
+                SmallButton { height: Theme.touch ? 44px : 32px; min-size: 120px; label: Tr.t("Show in folder", @tr("Show in folder")); clicked => { root.show(); } }
             }
             if root.cancellable: HorizontalLayout {
                 alignment: start;
-                CardButton { width: 80px; height: 30px; label: "Cancel"; clicked => { root.cancel(); } }
+                SmallButton { height: Theme.touch ? 44px : 32px; label: Tr.t("Cancel", @tr("Cancel")); clicked => { root.cancel(); } }
             }
-            if root.details != "" && !root.expanded: Text { text: "Click for details"; color: Theme.text-muted; font-size: Theme.font-xs; }
+            if root.details != "" && !root.expanded: Text { text: Tr.t("Click for details", @tr("Click for details")); color: Theme.text-muted; font-size: Theme.font-xs; }
             if root.details != "" && root.expanded: Text { text: root.details; color: Theme.text-secondary; font-size: Theme.font-sm; wrap: word-wrap; }
             if root.percent >= 0: Rectangle {
                 height: 6px;

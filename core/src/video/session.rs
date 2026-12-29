@@ -1,4 +1,5 @@
-//! Video over encrypted UDP, next to the voice session (own socket, own keys). Sending: the newest
+//! Video over encrypted UDP, next to the voice session (own socket, own keys). A direct call is a
+//! `GroupVideo` with one link. Sending: the newest
 //! frame of the `outgoing` slot is letterboxed to 1280x720, VP8-encoded and cut into packets
 //! (`fanout::Fanout`, encoded once), sealed and sent up to 30 times a second. Receiving: packets are
 //! opened, `Reassembler` rebuilds frames, complete ones are decoded into the `incoming` slot.
@@ -13,9 +14,9 @@ use std::{
     net::SocketAddr,
     sync::{
         atomic::{AtomicBool, AtomicU64, Ordering},
-        Arc, Mutex,
+        Arc,
     },
-    time::{Duration, Instant},
+    time::Instant,
 };
 
 use anyhow::{anyhow, ensure, Result};
@@ -25,28 +26,19 @@ use chacha20poly1305::{
 };
 use hkdf::Hkdf;
 use sha2::Sha256;
-use tokio::{
-    net::UdpSocket,
-    task::JoinHandle,
-    time::{interval, MissedTickBehavior},
-};
+use tokio::net::UdpSocket;
 
 use super::{
-    fanout::Fanout,
-    i420::{VIDEO_H, VIDEO_W},
+    group::GroupVideo,
     packet::{VideoPacket, HEADER_LEN},
-    playback::{Playback, Verdict},
     receiver::{Receiver, RxOut},
     slot::FrameSlot,
 };
-use crate::audio::crypto::SECRET_LEN;
+use crate::{audio::crypto::SECRET_LEN, identity::UserId};
 
 const SALT: &[u8] = b"lancer-video-v1";
 const TAG_LEN: usize = 16;
 const MAX_DATAGRAM: usize = 1500;
-/// 30 frames per second.
-const SEND_EVERY: Duration = Duration::from_millis(33);
-
 /// One key per direction, derived from the call secret.
 pub struct VideoKeys {
     send: ChaCha20Poly1305,
@@ -108,150 +100,82 @@ fn nonce(frame_id: u32, index: u16) -> Nonce {
 pub(super) struct Counters {
     frames_sent: AtomicU64,
     frames_received: AtomicU64,
-    frames_dropped: AtomicU64,
     bad_packets: AtomicU64,
-    bytes_sent: AtomicU64,
 }
 
-/// A snapshot of the counters of a `VideoSession`.
+impl Counters {
+    /// One picture went out.
+    pub(super) fn sent(&self) {
+        self.frames_sent.fetch_add(1, Ordering::Relaxed);
+    }
+
+    pub(super) fn snapshot(&self) -> VideoStats {
+        VideoStats {
+            frames_sent: self.frames_sent.load(Ordering::Relaxed),
+            frames_received: self.frames_received.load(Ordering::Relaxed),
+            bad_packets: self.bad_packets.load(Ordering::Relaxed),
+        }
+    }
+}
+
+/// Frame counters of a `VideoSession`, read by tests.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct VideoStats {
     pub frames_sent: u64,
     pub frames_received: u64,
-    /// Frames that never completed (lost packets).
-    pub frames_dropped: u64,
     /// Packets that failed authentication or parsing, and frames that failed to decode.
     pub bad_packets: u64,
-    pub bytes_sent: u64,
-    /// Received pictures shown per second (see `Playback`).
-    pub fps_in: f32,
 }
 
+/// The video of a direct call: a `GroupVideo` with the peer as its only link.
 pub struct VideoSession {
-    sending: Arc<AtomicBool>,
-    /// The peer asked for a keyframe (or our camera just came back): the next frame is one.
-    key_wanted: Arc<AtomicBool>,
-    /// We lost a frame and want the peer to send a keyframe.
-    need_key: Arc<AtomicBool>,
-    counters: Arc<Counters>,
-    playback: Arc<Mutex<Playback>>,
-    started: Instant,
-    tasks: Vec<JoinHandle<()>>,
+    video: GroupVideo,
+    /// Key of that link; it never leaves this session, so it needs no real id.
+    link: UserId,
 }
 
 impl VideoSession {
     /// Send the frames put into `outgoing`, show what the peer sends in `incoming`. Runs until
-    /// `stop` or drop (needs a tokio runtime).
+    /// drop (needs a tokio runtime).
     pub fn start(socket: UdpSocket, peer: SocketAddr, keys: Arc<VideoKeys>, outgoing: FrameSlot, incoming: FrameSlot) -> VideoSession {
-        let socket = Arc::new(socket);
-        let sending = Arc::new(AtomicBool::new(true));
-        let key_wanted = Arc::new(AtomicBool::new(true)); // the first picture is a keyframe anyway
-        let need_key = Arc::new(AtomicBool::new(false));
-        let counters = Arc::new(Counters::default());
-        let playback = Arc::new(Mutex::new(Playback::default()));
-        let started = Instant::now();
-
-        let send_task = tokio::spawn({
-            let (socket, keys, sending, counters, key_wanted) = (socket.clone(), keys.clone(), sending.clone(), counters.clone(), key_wanted.clone());
-            async move {
-                let fanout = match Fanout::new(VIDEO_W, VIDEO_H) {
-                    Ok(f) => Arc::new(Mutex::new(f)),
-                    Err(e) => {
-                        tracing::warn!("video encoder unavailable: {e:#}");
-                        return;
-                    }
-                };
-                let mut tick = interval(SEND_EVERY);
-                tick.set_missed_tick_behavior(MissedTickBehavior::Skip);
-                let mut seen = 0u64;
-                loop {
-                    tick.tick().await;
-                    let Some((seq, frame)) = outgoing.take_newer(seen) else { continue };
-                    seen = seq;
-                    if !sending.load(Ordering::Relaxed) {
-                        continue; // camera off: frames are read but never sent
-                    }
-                    let force = key_wanted.swap(false, Ordering::Relaxed);
-                    let fo = fanout.clone();
-                    let encoded = tokio::task::spawn_blocking(move || fo.lock().unwrap().encode(&frame, force)).await;
-                    let out = match encoded {
-                        Ok(Ok(Some(o))) => o,
-                        Ok(Ok(None)) => {
-                            key_wanted.fetch_or(force, Ordering::Relaxed); // dropped by rate control: keep the wish
-                            continue;
-                        }
-                        Ok(Err(e)) => {
-                            tracing::warn!("video frame not sent: {e:#}");
-                            continue;
-                        }
-                        Err(_) => continue,
-                    };
-                    for bytes in out.seal(&keys) {
-                        counters.bytes_sent.fetch_add(bytes.len() as u64, Ordering::Relaxed);
-                        let _ = socket.send_to(&bytes, peer).await;
-                    }
-                    counters.frames_sent.fetch_add(1, Ordering::Relaxed);
-                }
-            }
-        });
-
-        let recv_task = tokio::spawn(receive_loop(socket.clone(), peer, keys.clone(), incoming, playback.clone(), need_key.clone(), counters.clone(), started));
-
-        VideoSession { sending, key_wanted, need_key, counters, playback, started, tasks: vec![send_task, recv_task] }
+        let video = GroupVideo::start(outgoing);
+        let link = UserId(String::new());
+        video.add_link(link.clone(), socket, peer, keys, incoming);
+        VideoSession { video, link }
     }
 
     /// Pause or resume sending (camera off / on); receiving goes on.
     pub fn set_sending(&self, on: bool) {
-        if on && !self.sending.load(Ordering::Relaxed) {
-            self.key_wanted.store(true, Ordering::Relaxed); // the peer lost track while we were off
-        }
-        self.sending.store(on, Ordering::Relaxed);
+        self.video.set_sending(on);
     }
 
     /// The peer asked for a keyframe: the next picture we send is one.
     pub fn request_keyframe(&self) {
-        self.key_wanted.store(true, Ordering::Relaxed);
+        self.video.request_keyframe();
     }
 
     /// True once if we lost a frame and the peer should be asked for a keyframe (see `Engine::request_keyframe`).
     pub fn take_need_keyframe(&self) -> bool {
-        self.need_key.swap(false, Ordering::Relaxed)
+        !self.video.take_need_keyframe().is_empty()
     }
 
     pub fn stats(&self) -> VideoStats {
-        let c = &self.counters;
-        VideoStats {
-            frames_sent: c.frames_sent.load(Ordering::Relaxed),
-            frames_received: c.frames_received.load(Ordering::Relaxed),
-            frames_dropped: c.frames_dropped.load(Ordering::Relaxed),
-            bad_packets: c.bad_packets.load(Ordering::Relaxed),
-            bytes_sent: c.bytes_sent.load(Ordering::Relaxed),
-            fps_in: self.playback.lock().unwrap().fps(self.started.elapsed().as_millis() as u64),
-        }
-    }
-
-    pub fn stop(&mut self) {
-        for t in self.tasks.drain(..) {
-            t.abort();
-        }
+        self.video.stats(&self.link).unwrap_or_default()
     }
 }
 
 /// Receive side of one link: open datagrams from `peer`, feed a `Receiver`, show pictures in `incoming`.
 /// Runs until its task is aborted.
-#[allow(clippy::too_many_arguments)]
 pub(super) async fn receive_loop(
     socket: Arc<UdpSocket>,
     peer: SocketAddr,
     keys: Arc<VideoKeys>,
     incoming: FrameSlot,
-    playback: Arc<Mutex<Playback>>,
     need_key: Arc<AtomicBool>,
     counters: Arc<Counters>,
-    started: Instant,
 ) {
     let on_decoded = {
-        let (counters, playback, need_key) = (counters.clone(), playback.clone(), need_key.clone());
+        let (counters, need_key) = (counters.clone(), need_key.clone());
         move |out: RxOut| {
             if out.decode_error {
                 counters.bad_packets.fetch_add(1, Ordering::Relaxed);
@@ -259,16 +183,13 @@ pub(super) async fn receive_loop(
             if out.need_key {
                 need_key.store(true, Ordering::Relaxed);
             }
-            if let Some((id, frame)) = out.frame {
-                let now = started.elapsed().as_millis() as u64;
-                if playback.lock().unwrap().offer(id, now) == Verdict::Show {
-                    incoming.put(frame);
-                    counters.frames_received.fetch_add(1, Ordering::Relaxed);
-                }
+            if let Some((_, frame)) = out.frame {
+                incoming.put(frame);
+                counters.frames_received.fetch_add(1, Ordering::Relaxed);
             }
         }
     };
-    let mut rx = match Receiver::new(peer.to_string(), on_decoded) {
+    let mut rx = match Receiver::new(on_decoded) {
         Ok(r) => r,
         Err(e) => {
             tracing::warn!("video decoder unavailable: {e}");
@@ -298,16 +219,9 @@ pub(super) async fn receive_loop(
             }
         };
         let out = rx.push(packet, Instant::now());
-        counters.frames_dropped.store(rx.dropped_frames(), Ordering::Relaxed);
         if out.need_key {
             need_key.store(true, Ordering::Relaxed);
         }
-    }
-}
-
-impl Drop for VideoSession {
-    fn drop(&mut self) {
-        self.stop();
     }
 }
 
@@ -315,10 +229,14 @@ impl Drop for VideoSession {
 mod tests {
     use super::*;
     use crate::audio::crypto::new_secret;
-    use crate::video::frame::Frame;
+    use crate::video::{
+        frame::Frame,
+        i420::{VIDEO_H, VIDEO_W},
+    };
+    use std::time::Duration;
 
     fn packet(frame_id: u32, index: u16) -> VideoPacket {
-        VideoPacket { frame_id, index, count: index + 1, codec: crate::video::packet::CODEC_JPEG, keyframe: false, chunk: vec![1, 2, 3, 4, 5] }
+        VideoPacket { frame_id, index, count: index + 1, codec: crate::video::packet::CODEC_VP8, keyframe: false, chunk: vec![1, 2, 3, 4, 5] }
     }
 
     fn pair() -> (VideoKeys, VideoKeys) {

@@ -19,12 +19,11 @@ pub fn soft_clip(x: f32) -> f32 {
     (KNEE + room * ((a - KNEE) / room).tanh()).copysign(x)
 }
 
-/// Mix `streams` (f32, same layout - interleaved stereo works as is - sample rate and start) into `out`. `out` gets the length of the
-/// longest stream; a shorter stream counts as silence after its end. No streams = empty output.
-pub fn mix_into(streams: &[&[f32]], out: &mut Vec<f32>) {
+/// Mix `streams` (f32, same layout - interleaved stereo works as is - sample rate and start). The result is
+/// as long as the longest stream; a shorter stream counts as silence after its end. No streams = empty output.
+pub fn mix(streams: &[&[f32]]) -> Vec<f32> {
     let len = streams.iter().map(|s| s.len()).max().unwrap_or(0);
-    out.clear();
-    out.resize(len, 0.0);
+    let mut out = vec![0.0; len];
     for s in streams {
         for (o, &x) in out.iter_mut().zip(s.iter()) {
             *o += if x.is_finite() { x } else { 0.0 };
@@ -33,11 +32,6 @@ pub fn mix_into(streams: &[&[f32]], out: &mut Vec<f32>) {
     for o in out.iter_mut() {
         *o = soft_clip(*o);
     }
-}
-
-pub fn mix(streams: &[&[f32]]) -> Vec<f32> {
-    let mut out = Vec::new();
-    mix_into(streams, &mut out);
     out
 }
 
@@ -101,12 +95,9 @@ mod tests {
     }
 
     #[test]
-    fn mix_handles_no_streams_and_bad_samples_and_reuses_the_buffer() {
+    fn mix_handles_no_streams_and_bad_samples() {
         assert!(mix(&[]).is_empty());
         assert_eq!(mix(&[&[f32::NAN, 0.5]]), vec![0.0, 0.5]);
-        let mut buf = vec![9.0; 10];
-        mix_into(&[&[0.25, 0.25]], &mut buf);
-        assert_eq!(buf, vec![0.25, 0.25]);
     }
 
     #[test]

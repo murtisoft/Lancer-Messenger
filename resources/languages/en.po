@@ -1,0 +1,690 @@
+msgid ""
+msgstr ""
+"Project-Id-Version: lancer\n"
+"Report-Msgid-Bugs-To: \n"
+"POT-Creation-Date: 2026-12-21 00:00+0000\n"
+"PO-Revision-Date: 2026-12-21 00:00+0000\n"
+"Last-Translator: Lancer\n"
+"Language-Team: Lancer\n"
+"Language: en\n"
+"MIME-Version: 1.0\n"
+"Content-Type: text/plain; charset=UTF-8\n"
+"Content-Transfer-Encoding: 8bit\n"
+"Plural-Forms: nplurals=2; plural=(n != 1);\n"
+
+#: app/ui/call-bar.slint
+msgid "Hang up"
+msgstr ""
+
+#: app/ui/call-bar.slint
+msgid "Join"
+msgstr ""
+
+#: app/ui/call-prompt.slint
+msgid "Incoming video call"
+msgstr ""
+
+#: app/ui/call-prompt.slint
+msgid "Incoming voice call"
+msgstr ""
+
+#: app/ui/call-prompt.slint
+msgid "Calling..."
+msgstr ""
+
+#: app/ui/call-prompt.slint
+#: app/ui/file-card.slint
+msgid "Decline"
+msgstr ""
+
+#: app/ui/call-prompt.slint
+#: app/ui/file-card.slint
+#: app/ui/group-chat-picker.slint
+#: app/ui/source-picker.slint
+msgid "Cancel"
+msgstr ""
+
+#: app/ui/call-prompt.slint
+#: app/ui/file-card.slint
+msgid "Accept"
+msgstr ""
+
+#: app/ui/chat-view.slint
+msgid "+ Invite"
+msgstr ""
+
+#: app/ui/chat-view.slint
+msgid "Leave"
+msgstr ""
+
+#: app/ui/chat-view.slint
+msgid "Copy"
+msgstr ""
+
+#: app/ui/chat-view.slint
+msgid "Copy link"
+msgstr ""
+
+#: app/ui/chat-view.slint
+msgid "Cut"
+msgstr ""
+
+#: app/ui/chat-view.slint
+msgid "Paste"
+msgstr ""
+
+#: app/ui/chat-view.slint
+msgid "Select all"
+msgstr ""
+
+#: app/ui/chat-view.slint
+msgid "Message {}"
+msgstr ""
+
+#: app/ui/chat-view.slint
+msgid "Select a contact to start chatting"
+msgstr ""
+
+#: app/ui/controls.slint
+msgid "Press a key..."
+msgstr ""
+
+#: app/ui/controls.slint
+msgid "Not set"
+msgstr ""
+
+#: app/ui/file-card.slint
+msgid "Open"
+msgstr ""
+
+#: app/ui/file-card.slint
+msgid "Show in folder"
+msgstr ""
+
+#: app/ui/file-card.slint
+msgid "Click for details"
+msgstr ""
+
+#: app/ui/group-chat-picker.slint
+#: app/ui/main.slint
+msgid "New group chat"
+msgstr ""
+
+#: app/ui/group-chat-picker.slint
+#: app/ui/main.slint
+msgid "Create"
+msgstr ""
+
+#: app/ui/group-chat-picker.slint
+msgid "{} selected"
+msgstr ""
+
+#: app/ui/group-chat-picker.slint
+#: app/ui/sidebar.slint
+msgid "No one is online right now."
+msgstr ""
+
+#: app/ui/group-chat-picker.slint
+msgid "{}  (member)"
+msgstr ""
+
+#: app/ui/main.slint
+#: app/ui/settings-panel.slint
+#: app/src/wiring.rs
+msgid "System default"
+msgstr ""
+
+#: app/ui/main.slint
+#: app/ui/settings-panel.slint
+msgid "Default communication device"
+msgstr ""
+
+#: app/ui/main.slint
+#: app/ui/settings-panel.slint
+msgid "Still image"
+msgstr ""
+
+#: app/ui/message-item.slint
+msgid "Delivered"
+msgstr ""
+
+#: app/ui/message-item.slint
+msgid "Delivery failed"
+msgstr ""
+
+#: app/ui/message-item.slint
+msgid "No answer yet"
+msgstr ""
+
+#: app/ui/message-item.slint
+#: app/src/transfers.rs
+msgid "Sent"
+msgstr ""
+
+#: app/ui/message-item.slint
+msgid "Not sent: they could not be reached"
+msgstr ""
+
+#: app/ui/message-item.slint
+msgid "Waiting for them to come online"
+msgstr ""
+
+#: app/ui/settings-panel.slint
+msgid "Settings"
+msgstr ""
+
+#: app/ui/settings-panel.slint
+msgid "Personal"
+msgstr ""
+
+#: app/ui/settings-panel.slint
+msgid "Change"
+msgstr ""
+
+#: app/ui/settings-panel.slint
+msgid "Account Name:"
+msgstr ""
+
+#: app/ui/settings-panel.slint
+msgid "Display Name:"
+msgstr ""
+
+#: app/ui/settings-panel.slint
+msgid "Optional: shown instead of the account name"
+msgstr ""
+
+#: app/ui/settings-panel.slint
+msgid "Role:"
+msgstr ""
+
+#: app/ui/settings-panel.slint
+msgid "e.g. Family (empty = Others)"
+msgstr ""
+
+#: app/ui/settings-panel.slint
+msgid "Status:"
+msgstr ""
+
+#: app/ui/settings-panel.slint
+#: app/src/view_data.rs
+msgid "Online"
+msgstr ""
+
+#: app/ui/settings-panel.slint
+#: app/src/view_data.rs
+msgid "Busy"
+msgstr ""
+
+#: app/ui/settings-panel.slint
+#: app/src/view_data.rs
+msgid "Away"
+msgstr ""
+
+#: app/ui/settings-panel.slint
+#: app/src/view_data.rs
+msgid "Stealth"
+msgstr ""
+
+#: app/ui/settings-panel.slint
+msgid "General"
+msgstr ""
+
+#: app/ui/settings-panel.slint
+msgid "Language"
+msgstr ""
+
+#: app/ui/settings-panel.slint
+msgid "Start Lancer with the system"
+msgstr ""
+
+#: app/ui/settings-panel.slint
+msgid "Notification sounds"
+msgstr ""
+
+#: app/ui/settings-panel.slint
+msgid "Keep running in background"
+msgstr ""
+
+#: app/ui/settings-panel.slint
+#: app/src/calls.rs
+msgid "Microphone"
+msgstr ""
+
+#: app/ui/settings-panel.slint
+msgid "Capture device:"
+msgstr ""
+
+#: app/ui/settings-panel.slint
+msgid "Activation:"
+msgstr ""
+
+#: app/ui/settings-panel.slint
+msgid "Continuous transmission"
+msgstr ""
+
+#: app/ui/settings-panel.slint
+msgid "Push to talk"
+msgstr ""
+
+#: app/ui/settings-panel.slint
+msgid "Voice activity threshold"
+msgstr ""
+
+#: app/ui/settings-panel.slint
+msgid "Input level:"
+msgstr ""
+
+#: app/ui/settings-panel.slint
+msgid "Stop"
+msgstr ""
+
+#: app/ui/settings-panel.slint
+msgid "Test"
+msgstr ""
+
+#: app/ui/settings-panel.slint
+msgid "Camera"
+msgstr ""
+
+#: app/ui/settings-panel.slint
+msgid "Press Test to preview"
+msgstr ""
+
+#: app/ui/settings-panel.slint
+msgid "Opening camera..."
+msgstr ""
+
+#: app/ui/settings-panel.slint
+msgid "Keybinds"
+msgstr ""
+
+#: app/ui/settings-panel.slint
+msgid "Push to talk:"
+msgstr ""
+
+#: app/ui/settings-panel.slint
+msgid "Toggle microphone:"
+msgstr ""
+
+#: app/ui/settings-panel.slint
+msgid "Toggle speaker:"
+msgstr ""
+
+#: app/ui/settings-panel.slint
+msgid "Toggle camera:"
+msgstr ""
+
+#: app/ui/settings-panel.slint
+msgid "Clear"
+msgstr ""
+
+#: app/ui/settings-panel.slint
+msgid "Default"
+msgstr ""
+
+#: app/ui/settings-panel.slint
+msgid "About"
+msgstr ""
+
+#: app/ui/settings-panel.slint
+msgid "Credits"
+msgstr ""
+
+#: app/ui/sidebar.slint
+msgid "Local Network"
+msgstr ""
+
+#: app/src/app_nudge.rs
+msgid "You nudged {}"
+msgstr ""
+
+#: app/src/calls.rs
+msgid "Ongoing group call - {} - {}/{} - {}"
+msgstr ""
+
+#: app/src/calls.rs
+msgid "group chat"
+msgstr ""
+
+#: app/src/calls.rs
+msgid "In call with {}"
+msgstr ""
+
+#: app/src/calls.rs
+#: app/src/view_data.rs
+msgid "You"
+msgstr ""
+
+#: app/src/calls.rs
+msgid "group video needs the audio devices"
+msgstr ""
+
+#: app/src/calls.rs
+msgid "Group call · {} · waiting for others"
+msgstr ""
+
+#: app/src/calls.rs
+msgid "Group call · {} · {} (+you)"
+msgstr ""
+
+#: app/src/calls.rs
+msgid "Speaker"
+msgstr ""
+
+#: app/src/calls.rs
+msgid "{} switched to {}"
+msgstr ""
+
+#: app/src/calls.rs
+msgid "{}: {}"
+msgstr ""
+
+#: app/src/calls.rs
+msgid "No microphone available: you can listen, but not talk"
+msgstr ""
+
+#: app/src/calls.rs
+msgid "No speaker available: you will not hear the call"
+msgstr ""
+
+#: app/src/calls.rs
+msgid "Call failed: {}"
+msgstr ""
+
+#: app/src/calls.rs
+msgid "Video failed: {}"
+msgstr ""
+
+#: app/src/calls.rs
+msgid "The camera stopped; showing the still image instead."
+msgstr ""
+
+#: app/src/chat_model.rs
+msgid "{} connected to the group chat"
+msgstr ""
+
+#: app/src/chat_model.rs
+msgid "{} went offline and was removed from the group chat"
+msgstr ""
+
+#: app/src/chat_model.rs
+msgid "{} left the group chat"
+msgstr ""
+
+#: app/src/chat_model.rs
+msgid "{} was left out: did not answer"
+msgstr ""
+
+#: app/src/chat_model.rs
+msgid "{} was left out: can't reach {}"
+msgstr ""
+
+#: app/src/chat_model.rs
+msgid "{}'s security key changed and was accepted automatically (normal after a reinstall)"
+msgstr ""
+
+#: app/src/chat_model.rs
+#: app/src/toast.rs
+msgid "{} nudged you"
+msgstr ""
+
+#: app/src/chat_model.rs
+msgid "{} nudged the group chat"
+msgstr ""
+
+#: app/src/lib.rs
+msgid "Preparing..."
+msgstr ""
+
+#: app/src/lib.rs
+#: app/src/transfers.rs
+msgid "Failed: {}"
+msgstr ""
+
+#: app/src/toast.rs
+msgid "{} in {}"
+msgstr ""
+
+#: app/src/toast.rs
+msgid "Incoming call"
+msgstr ""
+
+#: app/src/toast.rs
+msgid "{} is calling you"
+msgstr ""
+
+#: app/src/toast.rs
+msgid "File offer"
+msgstr ""
+
+#: app/src/toast.rs
+msgid "{} wants to send you a file"
+msgstr ""
+
+#: app/src/toast.rs
+msgid "Nudge"
+msgstr ""
+
+#: app/src/transfers.rs
+msgid "Wants to send you this file"
+msgstr ""
+
+#: app/src/transfers.rs
+msgid "Waiting for them to accept"
+msgstr ""
+
+#: app/src/transfers.rs
+msgid "Waiting for a free slot (you are next)"
+msgstr ""
+
+#: app/src/transfers.rs
+msgid "Waiting for a free slot ({} ahead)"
+msgstr ""
+
+#: app/src/transfers.rs
+msgid "Receiving {}%"
+msgstr ""
+
+#: app/src/transfers.rs
+msgid "Sending {}%"
+msgstr ""
+
+#: app/src/transfers.rs
+msgid "Saved to {}"
+msgstr ""
+
+#: app/src/transfers.rs
+msgid "Received"
+msgstr ""
+
+#: app/src/transfers.rs
+msgid "Declined"
+msgstr ""
+
+#: app/src/transfers.rs
+msgid "Declined by them"
+msgstr ""
+
+#: app/src/transfers.rs
+msgid "Failed: unknown transfer"
+msgstr ""
+
+#: app/src/transfers.rs
+msgid "{} of {} done"
+msgstr ""
+
+#: app/src/transfers.rs
+msgid "{} of {} done, {} failed"
+msgstr ""
+
+#: app/src/transfers.rs
+msgid "{} of {} done, {} declined"
+msgstr ""
+
+#: app/src/transfers.rs
+msgid "{} of {} done, {} failed, {} declined"
+msgstr ""
+
+#: app/src/tray.rs
+msgid "Show/Hide"
+msgstr ""
+
+#: app/src/tray.rs
+msgid "Exit"
+msgstr ""
+
+#: app/src/view_data.rs
+msgid "{} is typing…"
+msgstr ""
+
+#: app/src/view_data.rs
+msgid "Multiple people are typing…"
+msgstr ""
+
+#: app/src/hotkeys.rs
+msgid "Already used by {}."
+msgstr ""
+
+#: app/src/hotkeys.rs
+msgid "Another program is using this key."
+msgstr ""
+
+#: app/ui/message-box.slint
+msgid "Attach file"
+msgstr ""
+
+#: app/ui/sidebar.slint
+msgid "Back"
+msgstr ""
+
+#: app/src/app_picker.rs
+msgid "Checking connections..."
+msgstr ""
+
+#: app/ui/settings-panel.slint
+msgid "Close"
+msgstr ""
+
+#: app/src/app_chats.rs
+msgid "Could not load the chat history. Open the chat again to retry."
+msgstr ""
+
+#: app/src/wiring.rs
+msgid "Could not open the file. It may have been moved or deleted."
+msgstr ""
+
+#: app/src/mic_settings.rs
+msgid "Could not open the microphone."
+msgstr ""
+
+#: app/src/wiring.rs
+msgid "Could not show the file's folder."
+msgstr ""
+
+#: app/src/capture.rs
+msgid "Could not start the camera or screen share; showing the still image instead."
+msgstr ""
+
+#: app/src/mic_settings.rs
+msgid "Could not use this device; another one is in use."
+msgstr ""
+
+#: app/ui/message-box.slint
+msgid "Emoji"
+msgstr ""
+
+#: app/src/app_picker.rs
+msgid "Everyone"
+msgstr ""
+
+#: app/src/sending.rs
+msgid "Folders can't be sent"
+msgstr ""
+
+#: app/src/hotkeys.rs
+msgid "Global shortcuts aren't available here."
+msgstr ""
+
+#: app/ui/chat-header.slint
+msgid "Group options"
+msgstr ""
+
+#: app/src/app_picker.rs
+msgid "Invite"
+msgstr ""
+
+#: app/src/app_picker.rs
+msgid "Invite to {}"
+msgstr ""
+
+#: app/src/wiring.rs
+msgid "Message not sent ({}): {}"
+msgstr ""
+
+#: app/src/app_picker.rs
+msgid "Nobody could be reached"
+msgstr ""
+
+#: app/src/lib.rs
+msgid "Offline"
+msgstr ""
+
+#: app/src/capture.rs
+msgid "Screen sharing stopped: the window or screen is no longer available."
+msgstr ""
+
+#: app/src/app_notes.rs
+msgid "Security warning"
+msgstr ""
+
+#: app/ui/message-box.slint
+msgid "Send"
+msgstr ""
+
+#: app/src/mic_settings.rs
+msgid "The microphone stopped working."
+msgstr ""
+
+#: app/src/sending.rs
+msgid "This file cannot be used as a picture."
+msgstr ""
+
+#: app/src/hotkeys.rs
+msgid "This key can't be used as a global shortcut."
+msgstr ""
+
+#: app/src/hotkeys.rs
+msgid "Use Ctrl, Alt or Meta with this key, or a function key."
+msgstr ""
+
+#: app/ui/chat-header.slint
+msgid "Video call"
+msgstr ""
+
+#: app/ui/chat-header.slint
+msgid "Voice call"
+msgstr ""
+
+#: app/src/sending.rs
+msgid "nobody is online in this group chat"
+msgstr ""
+
+#: app/src/app_notes.rs
+msgid "the group chat"
+msgstr ""
+
+#: app/src/wiring.rs
+msgid "Messages"
+msgstr ""
+
+#: app/src/wiring.rs
+msgid "Calls"
+msgstr ""
+
+#: app/src/wiring.rs
+msgid "Running in background"
+msgstr ""
+
+#: app/src/wiring.rs
+msgid "Lancer is running"
+msgstr ""

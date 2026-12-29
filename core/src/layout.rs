@@ -187,4 +187,29 @@ mod tests {
         assert_eq!(day_label(day(25)), "25 Oct 2026");
         assert_eq!(day_label(day(5)), "5 Oct 2026");
     }
+
+    #[test]
+    fn plain_text_is_one_untouched_part() {
+        assert_eq!(split_rules("hello\nworld"), vec![Part::Text("hello\nworld".into())]);
+        assert_eq!(split_rules(""), vec![Part::Text(String::new())]);
+        assert_eq!(split_rules("a -- b"), vec![Part::Text("a -- b".into())]);
+    }
+
+    #[test]
+    fn rule_lines_are_two_or_more_of_one_char() {
+        for s in ["--", "==", "__", "-----", " -- ", "=====\r"] {
+            assert_eq!(split_rules(s), vec![Part::Rule], "{s:?}");
+        }
+        for s in ["-", "=", "_", "-=", "--x", "- -"] {
+            assert_eq!(split_rules(s), vec![Part::Text(s.into())], "{s:?}");
+        }
+    }
+
+    #[test]
+    fn rules_split_the_text_around_them() {
+        assert_eq!(split_rules("a\n--\nb"), vec![Part::Text("a".into()), Part::Rule, Part::Text("b".into())]);
+        assert_eq!(split_rules("a\n--\n==\nb"), vec![Part::Text("a".into()), Part::Rule, Part::Rule, Part::Text("b".into())]);
+        assert_eq!(split_rules("--\nb"), vec![Part::Rule, Part::Text("b".into())]);
+        assert_eq!(split_rules("a\n__"), vec![Part::Text("a".into()), Part::Rule]);
+    }
 }

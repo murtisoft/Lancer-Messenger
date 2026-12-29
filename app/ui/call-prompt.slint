@@ -1,5 +1,7 @@
+import { Tr } from "tr.slint";
 import { Theme } from "theme.slint";
 import { Avatar } from "avatar.slint";
+import { FilledButton } from "controls.slint";
 
 // Ringing prompt in the call frame of the chat the call belongs to (it pushes the chat down; nothing
 // else in the window is covered). `incoming`: someone calls us (Accept / Decline); otherwise we are
@@ -14,41 +16,39 @@ export component CallPrompt inherits Rectangle {
     callback accept();
     callback decline();   // also "cancel" for an outgoing call
 
+    property <bool> narrow: root.width < 480px;
+    property <length> button-min: root.narrow ? 72px : 96px;
+
     height: 64px;
     background: Theme.bg-sidebar;
     Rectangle { y: parent.height - 1px; height: 1px; background: Theme.border; }
 
     HorizontalLayout {
         padding: Theme.space-md;
-        spacing: Theme.space-md;
+        spacing: root.narrow ? Theme.space-sm : Theme.space-md;
         VerticalLayout {
             alignment: center;
             Avatar { picture: root.picture; initial: root.initial; tint: root.tint; size: 40px; ring: Theme.bg-sidebar; }
         }
         VerticalLayout {
             horizontal-stretch: 1;
+            min-width: 0px;
             alignment: center;
             Text { text: root.name; color: Theme.text-primary; font-size: Theme.font-md; font-weight: 700; overflow: elide; }
             Text {
-                text: root.incoming ? (root.video ? "Incoming video call" : "Incoming voice call") : "Calling...";
+                text: root.incoming ? (root.video ? Tr.t("Incoming video call", @tr("Incoming video call")) : Tr.t("Incoming voice call", @tr("Incoming voice call"))) : Tr.t("Calling...", @tr("Calling..."));
                 color: Theme.text-secondary;
                 font-size: Theme.font-sm;
                 overflow: elide;
             }
         }
-        Rectangle {
-            width: 96px;
-            border-radius: Theme.radius-md;
-            background: decline-touch.has-hover ? Theme.danger.brighter(0.2) : Theme.danger;
-            Text { text: root.incoming ? "Decline" : "Cancel"; color: Theme.text-on-accent; font-size: Theme.font-md; font-weight: 700; horizontal-alignment: center; vertical-alignment: center; }
-            decline-touch := TouchArea { clicked => { root.decline(); } }
+        VerticalLayout {
+            alignment: center;
+            FilledButton { label: root.incoming ? Tr.t("Decline", @tr("Decline")) : Tr.t("Cancel", @tr("Cancel")); tint: Theme.danger; min-size: root.button-min; font-size: Theme.font-md; clicked => { root.decline(); } }
         }
-        if root.incoming: Rectangle {
-            width: 96px;
-            border-radius: Theme.radius-md;
-            background: accept-touch.has-hover ? Theme.status-online.brighter(0.2) : Theme.status-online;
-            Text { text: "Accept"; color: Theme.text-on-accent; font-size: Theme.font-md; font-weight: 700; horizontal-alignment: center; vertical-alignment: center; }
-            accept-touch := TouchArea { clicked => { root.accept(); } }
+        if root.incoming: VerticalLayout {
+            alignment: center;
+            FilledButton { label: Tr.t("Accept", @tr("Accept")); tint: Theme.status-online; min-size: root.button-min; font-size: Theme.font-md; clicked => { root.accept(); } }
         }
     }
 }

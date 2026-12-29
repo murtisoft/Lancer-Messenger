@@ -4,7 +4,7 @@
 //! a warning in the log) instead of stopping the program.
 
 use image::{ImageFormat, RgbaImage};
-use slint::{ComponentHandle, Image, ModelRc, Rgba8Pixel, SharedPixelBuffer, SharedString, VecModel};
+use slint::{ComponentHandle, Image, Rgba8Pixel, SharedPixelBuffer};
 
 use crate::emoji::{icons, render, tint, to_slint};
 use crate::toggle::{self, Activity};
@@ -38,8 +38,9 @@ fn decode_rgba(bytes: &[u8]) -> Option<RgbaImage> {
 }
 
 /// Pixels (straight RGBA), width and height of the application icon, for the tray. `None` if it cannot be decoded.
+#[cfg_attr(target_os = "android", allow(dead_code))] // desktop only
 pub fn app_icon_rgba() -> Option<(Vec<u8>, u32, u32)> {
-    let img = image::load_from_memory_with_format(APP, ImageFormat::WebP).ok()?.to_rgba8();
+    let img = decode_rgba(APP)?;
     let (w, h) = img.dimensions();
     Some((img.into_raw(), w, h))
 }
@@ -68,7 +69,6 @@ pub fn install(ui: &MainWindow) {
     icons.set_fallback_drawer(icons::button::DRAWER.into());
     icons.set_glyph_file(icons::misc::FILE.into());
     icons.set_glyph_delivered(icons::status::DELIVERED.into());
-    icons.set_glyph_read(icons::status::READ.into());
     icons.set_glyph_failed(icons::status::FAILED.into());
     icons.set_glyph_unknown(icons::status::UNKNOWN.into());
     icons.set_glyph_check(icons::symbol::CHECK.into());
@@ -77,8 +77,6 @@ pub fn install(ui: &MainWindow) {
     icons.set_glyph_send(icons::symbol::SEND.into());
     icons.set_glyph_expanded(icons::symbol::EXPANDED.into());
     icons.set_glyph_collapsed(icons::symbol::COLLAPSED.into());
-    let quick: Vec<SharedString> = icons::QUICK.iter().map(|e| (*e).into()).collect();
-    icons.set_quick_emojis(ModelRc::new(VecModel::from(quick)));
 }
 
 /// One emoji as a centred `size` x `size` icon, also trying it with the emoji presentation selector.
@@ -95,15 +93,16 @@ pub fn install_emoji(ui: &MainWindow) {
     icons.set_size_large(ICON_SIZE_LARGE);
     icons.set_size_file(ICON_SIZE_FILE);
     let scale = ui.window().scale_factor();
+    let accent = icons.get_accent();
+    let accent = [accent.red(), accent.green(), accent.blue()];
     let small = (ICON_SIZE_SMALL * scale).round().max(1.0) as u32;
     let large = (ICON_SIZE_LARGE * scale).round().max(1.0) as u32;
-    let drawn = |emoji: &str, size: u32| emoji_bitmap(emoji, size);
     let image = |img: Option<RgbaImage>| img.as_ref().map(to_slint).unwrap_or_default();
     // on: bluer, not darker; off: faded grey with a red slash; disabled: faded grey, no slash
     let toggle = |emoji: &str| {
-        let Some(base) = drawn(emoji, small) else { return (Image::default(), Image::default(), Image::default()) };
+        let Some(base) = emoji_bitmap(emoji, small) else { return (Image::default(), Image::default(), Image::default()) };
         let (mut on, mut off, mut disabled) = (base.clone(), base.clone(), base);
-        tint::lightly_blue(&mut on, TOGGLE_TINT);
+        tint::lightly_blue(&mut on, accent, TOGGLE_TINT);
         tint::grey_with_red_slash(&mut off, OFF_FADE);
         tint::greyscale_faded(&mut disabled, DISABLED_FADE);
         (to_slint(&on), to_slint(&off), to_slint(&disabled))
@@ -120,14 +119,14 @@ pub fn install_emoji(ui: &MainWindow) {
     icons.set_camera_on(on);
     icons.set_camera_off(off);
     icons.set_camera_disabled(disabled);
-    icons.set_settings(image(drawn(icons::button::SETTINGS, small)));
-    icons.set_file(image(drawn(icons::misc::FILE, (ICON_SIZE_FILE * scale).round().max(1.0) as u32)));
+    icons.set_settings(image(emoji_bitmap(icons::button::SETTINGS, small)));
+    icons.set_file(image(emoji_bitmap(icons::misc::FILE, (ICON_SIZE_FILE * scale).round().max(1.0) as u32)));
     // Enabled / disabled pairs: the disabled one is greyscale, faded; `blue` tints the enabled one.
     let pair = |emoji: &str, size: u32, blue: bool| {
-        let Some(base) = drawn(emoji, size) else { return (Image::default(), Image::default()) };
+        let Some(base) = emoji_bitmap(emoji, size) else { return (Image::default(), Image::default()) };
         let (mut on, mut off) = (base.clone(), base);
         if blue {
-            tint::lightly_blue(&mut on, TOGGLE_TINT);
+            tint::lightly_blue(&mut on, accent, TOGGLE_TINT);
         }
         tint::greyscale_faded(&mut off, DISABLED_FADE);
         (to_slint(&on), to_slint(&off))
@@ -150,7 +149,7 @@ pub fn install_emoji(ui: &MainWindow) {
     let (on, off) = pair(icons::symbol::SEND, small, false);
     icons.set_send(on);
     icons.set_send_off(off);
-    icons.set_autoscroll(image(drawn(icons::button::AUTOSCROLL, large)));
+    icons.set_autoscroll(image(emoji_bitmap(icons::button::AUTOSCROLL, large)));
 }
 
 #[cfg(test)]

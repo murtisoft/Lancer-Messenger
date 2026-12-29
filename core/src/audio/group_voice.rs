@@ -1,4 +1,4 @@
-//! Voice for a group call: one microphone, one UDP socket, any number of peers (links) that can
+//! Voice for a call (`session` uses it with one link): one microphone, one UDP socket, any number of peers (links) that can
 //! come and go while it runs. Per link there is a `TxPipeline` (own Opus encoder, own keys and
 //! sequence numbers) and an `RxPipeline`; the microphone is read once and every link gets the same
 //! samples. All received voices are mixed (`mixer`) into the speaker. Link keys come from the
@@ -37,10 +37,12 @@ const CAPTURE_EVERY: Duration = Duration::from_millis(10);
 const CAPTURE_MS: u32 = 10;
 /// Stored in `vad` while voice activity is off.
 const VAD_OFF: f32 = f32::NAN;
-const MAX_DATAGRAM: usize = 1500;
+/// Larger than any UDP voice datagram we make.
+pub(super) const MAX_DATAGRAM: usize = 1500;
 
 struct LinkPipes {
-    tx: TxPipeline,
+    /// Behind its own lock: encoding must not hold `links`, which the sound card's callback waits for.
+    tx: Arc<Mutex<TxPipeline>>,
     rx: RxPipeline,
 }
 
@@ -85,18 +87,19 @@ impl GroupVoice {
                     } else {
                         !gate.update(mic.level(), threshold, CAPTURE_MS)
                     };
+                    let senders: Vec<(SocketAddr, Arc<Mutex<TxPipeline>>)> =
+                        links.lock().unwrap().iter().map(|(addr, link)| (*addr, link.tx.clone())).collect();
+                    let silent = quiet || muted.load(Ordering::Relaxed);
                     let mut outgoing: Vec<(SocketAddr, Vec<u8>)> = Vec::new();
-                    {
-                        let mut links = links.lock().unwrap();
-                        for (addr, link) in links.iter_mut() {
-                            if quiet || muted.load(Ordering::Relaxed) {
-                                link.tx.discard_pending(); // read but never sent
-                                continue;
-                            }
-                            match link.tx.push(&scratch[..got]) {
-                                Ok(packets) => outgoing.extend(packets.into_iter().map(|p| (*addr, p))),
-                                Err(e) => tracing::warn!("group voice send failed: {e:#}"),
-                            }
+                    for (addr, tx) in senders {
+                        let mut tx = tx.lock().unwrap();
+                        if silent {
+                            tx.discard_pending(); // read but never sent
+                            continue;
+                        }
+                        match tx.push(&scratch[..got]) {
+                            Ok(packets) => outgoing.extend(packets.into_iter().map(|p| (addr, p))),
+                            Err(e) => tracing::warn!("voice send failed: {e:#}"),
                         }
                     }
                     for (addr, packet) in outgoing {
@@ -128,7 +131,7 @@ impl GroupVoice {
                                 link.rx.accept(packet);
                             }
                         }
-                        Err(e) => tracing::debug!("dropped a group voice packet: {e:#}"),
+                        Err(e) => tracing::debug!("dropped a voice packet: {e:#}"),
                     }
                 }
             }
@@ -139,12 +142,12 @@ impl GroupVoice {
             let (links, deafened) = (links.clone(), deafened.clone());
             move || {
                 // Always pop so every jitter buffer keeps moving, even when deafened.
-                let frames: Vec<Vec<f32>> = links.lock().unwrap().values_mut().filter_map(|l| l.rx.next_frame()).collect();
+                let mut frames: Vec<Vec<f32>> = links.lock().unwrap().values_mut().filter_map(|l| l.rx.next_frame()).collect();
                 if frames.is_empty() {
                     return None;
                 }
-                let refs: Vec<&[f32]> = frames.iter().map(|f| f.as_slice()).collect();
-                let mixed = mix(&refs);
+                // a single voice is played as it is: the limiter is for sums
+                let mixed = if frames.len() == 1 { frames.remove(0) } else { mix(&frames.iter().map(Vec::as_slice).collect::<Vec<_>>()) };
                 Some(if deafened.load(Ordering::Relaxed) { vec![0.0; mixed.len()] } else { mixed })
             }
         });
@@ -159,7 +162,7 @@ impl GroupVoice {
 
     /// Talk to / listen to `peer` (its UDP address) with these keys. Replaces an existing link.
     pub fn add_link(&self, peer: SocketAddr, keys: Arc<VoiceKeys>) -> Result<()> {
-        let pipes = LinkPipes { tx: TxPipeline::new(keys.clone())?, rx: RxPipeline::new(keys)? };
+        let pipes = LinkPipes { tx: Arc::new(Mutex::new(TxPipeline::new(keys.clone())?)), rx: RxPipeline::new(keys)? };
         self.links.lock().unwrap().insert(peer, pipes);
         Ok(())
     }

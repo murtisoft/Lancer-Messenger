@@ -1,12 +1,11 @@
 //! Notification sounds: maps a `NotifyEvent` to a sound file (wav/mp3/ogg/flac) and plays it, unless
-//! we are Busy or the message belongs to the chat that is open on screen. Missing files and a missing
+//! we are Busy or the message belongs to the chat that is open on screen. The files are built into the program (`build.rs`).
+//! Missing files and a missing
 //! audio device are never errors: the app just stays quiet.
 
 use std::{
     cell::{Cell, RefCell},
-    fs::File,
-    io::BufReader,
-    path::{Path, PathBuf},
+    io::Cursor,
     sync::{
         atomic::{AtomicBool, AtomicU32, Ordering},
         Arc,
@@ -48,7 +47,7 @@ pub enum Sound {
     MutedTalk,
 }
 
-/// File name without extension, looked up in `resources/sounds/`.
+/// File name without extension, as in `resources/sounds/`.
 pub fn file_stem(s: Sound) -> &'static str {
     match s {
         Sound::NewMessage => "newmessage",
@@ -82,24 +81,14 @@ pub fn for_event(ev: &NotifyEvent) -> Option<Sound> {
 /// Accepted file extensions, in lookup order.
 pub const EXTENSIONS: [&str; 4] = ["wav", "mp3", "ogg", "flac"];
 
-/// Folders searched for sound files, best first.
-pub fn sound_dirs() -> Vec<PathBuf> {
-    let mut dirs = Vec::new();
-    if let Some(d) = std::env::var_os("LANCER_SOUNDS") {
-        dirs.push(PathBuf::from(d));
-    }
-    if let Some(exe_dir) = std::env::current_exe().ok().and_then(|p| p.parent().map(Path::to_path_buf)) {
-        dirs.push(exe_dir.join("resources").join("sounds"));
-    }
-    dirs.push(Path::new(env!("CARGO_MANIFEST_DIR")).join("..").join("resources").join("sounds"));
-    dirs
-}
+include!(concat!(env!("OUT_DIR"), "/sounds.rs"));
 
-/// First existing `<stem>.<ext>` (any of `EXTENSIONS`) in `dirs`; earlier folders win.
-pub fn find_sound(dirs: &[PathBuf], stem: &str) -> Option<PathBuf> {
-    dirs.iter()
-        .flat_map(|d| EXTENSIONS.iter().map(move |e| d.join(format!("{stem}.{e}"))))
-        .find(|p| p.is_file())
+/// The first of `<stem>.<ext>` (in the order of `EXTENSIONS`) among `files`.
+fn find_sound(files: &[(&str, &'static [u8])], stem: &str) -> Option<&'static [u8]> {
+    EXTENSIONS.iter().find_map(|ext| {
+        let name = format!("{stem}.{ext}");
+        files.iter().find(|(n, _)| *n == name).map(|(_, data)| *data)
+    })
 }
 
 /// Keeps bursts apart: a multi-file send or a flood after reconnecting is one sound, not a pile.
@@ -140,7 +129,6 @@ pub struct Player {
     // The stream must stay alive for the handle to work.
     _stream: OutputStream,
     handle: OutputStreamHandle,
-    dirs: Vec<PathBuf>,
     /// 0.0 ..= 1.0, set from the settings slider.
     pub volume: f32,
     /// The ringtone that is looping now, if any (see `start_loop`).
@@ -171,7 +159,6 @@ impl Player {
             Ok((stream, handle)) => Some(Player {
                 _stream: stream,
                 handle,
-                dirs: sound_dirs(),
                 volume: 1.0,
                 looping: RefCell::new(None),
                 opened_on: default_output_name(),
@@ -211,8 +198,8 @@ impl Player {
 
     /// The whole file, decoded before playback starts. It goes to the mixer directly (`play_raw`), not
     /// through a `Sink`: a sink starts as silence in another format, which can garble the first samples.
-    fn decode(path: &Path) -> anyhow::Result<SamplesBuffer<f32>> {
-        let source = Decoder::new(BufReader::new(File::open(path)?))?;
+    fn decode(data: &'static [u8]) -> anyhow::Result<SamplesBuffer<f32>> {
+        let source = Decoder::new(Cursor::new(data))?;
         let (channels, rate) = (source.channels(), source.sample_rate());
         let samples: Vec<f32> = source.convert_samples().collect();
         Ok(SamplesBuffer::new(channels, rate, samples))
@@ -221,15 +208,15 @@ impl Player {
     /// Play one sound in the background; silently does nothing if the file is missing.
     pub fn play_sound(&self, sound: Sound) {
         let stem = file_stem(sound);
-        let Some(path) = find_sound(&self.dirs, stem) else {
+        let Some(data) = find_sound(BUNDLED, stem) else {
             tracing::debug!("no sound file {stem}");
             return;
         };
         let volume = self.volume.clamp(0.0, 1.0);
-        let result = Self::decode(&path).and_then(|source| Ok(self.handle.play_raw(source.amplify(volume))?));
+        let result = Self::decode(data).and_then(|source| Ok(self.handle.play_raw(source.amplify(volume))?));
         if let Err(e) = result {
             self.failed.set(true);
-            tracing::warn!("could not play {}: {e:#}", path.display());
+            tracing::warn!("could not play a sound: {e:#}");
         }
     }
 
@@ -237,11 +224,11 @@ impl Player {
     /// file is missing. The caller decides whether we may make noise (Busy).
     pub fn start_loop(&self, sound: Sound) {
         self.stop_loop();
-        let Some(path) = find_sound(&self.dirs, file_stem(sound)) else { return };
+        let Some(data) = find_sound(BUNDLED, file_stem(sound)) else { return };
         let volume = self.volume.clamp(0.0, 1.0);
         let control = Arc::new(LoopControl { stop: AtomicBool::new(false), volume: AtomicU32::new(volume.to_bits()) });
         let shared = control.clone();
-        let result = Self::decode(&path).and_then(|source| {
+        let result = Self::decode(data).and_then(|source| {
             let looped = source.buffered().repeat_infinite().amplify(volume).stoppable();
             Ok(self.handle.play_raw(looped.periodic_access(Duration::from_millis(10), move |s| {
                 if shared.stop.load(Ordering::Relaxed) {
@@ -254,7 +241,7 @@ impl Player {
             Ok(()) => *self.looping.borrow_mut() = Some((sound, control)),
             Err(e) => {
                 self.failed.set(true);
-                tracing::warn!("could not loop {}: {e:#}", path.display());
+                tracing::warn!("could not loop a sound: {e:#}");
             }
         }
     }
@@ -321,19 +308,10 @@ mod tests {
     }
 
     #[test]
-    fn find_sound_skips_missing_files_and_prefers_earlier_dirs() {
-        let base = std::env::temp_dir().join(format!("lancer-sound-{}", std::process::id()));
-        let (a, b) = (base.join("a"), base.join("b"));
-        std::fs::create_dir_all(&a).unwrap();
-        std::fs::create_dir_all(&b).unwrap();
-        std::fs::write(b.join("newmessage.wav"), b"x").unwrap();
-        std::fs::write(a.join("newmessage.ogg"), b"x").unwrap();
-        std::fs::write(b.join("nudge.flac"), b"x").unwrap();
-        let dirs = vec![a.clone(), b.clone()];
-        assert_eq!(find_sound(&dirs, "newmessage"), Some(a.join("newmessage.ogg")));
-        assert_eq!(find_sound(&dirs, "nudge"), Some(b.join("nudge.flac")));
-        assert_eq!(find_sound(&dirs, "filedone"), None);
-        let _ = std::fs::remove_dir_all(&base);
+    fn find_sound_follows_the_extension_order() {
+        let files: &[(&str, &[u8])] = &[("ring_in.flac", b"f"), ("ring_in.mp3", b"m")];
+        assert_eq!(find_sound(files, "ring_in"), Some(&b"m"[..]));
+        assert_eq!(find_sound(files, "nudge"), None);
     }
 
     #[test]
@@ -362,20 +340,6 @@ mod tests {
         assert_eq!(for_event(&NotifyEvent::PeerOnline { peer: u("a") }), None);
         assert_eq!(for_event(&NotifyEvent::CallEnded { peer: u("a") }), None);
         assert_eq!(for_event(&NotifyEvent::FileFailed { peer: u("a") }), None);
-    }
-
-    #[test]
-    fn extensions_are_tried_in_order_within_one_folder() {
-        let d = std::env::temp_dir().join(format!("lancer-sound-ext-{}", std::process::id()));
-        std::fs::create_dir_all(&d).unwrap();
-        std::fs::write(d.join("ring_in.flac"), b"x").unwrap();
-        std::fs::write(d.join("ring_in.mp3"), b"x").unwrap();
-        let dirs = vec![d.clone()];
-        assert_eq!(find_sound(&dirs, "ring_in"), Some(d.join("ring_in.mp3")));
-        std::fs::write(d.join("ring_in.wav"), b"x").unwrap();
-        assert_eq!(find_sound(&dirs, "ring_in"), Some(d.join("ring_in.wav")));
-        assert_eq!(find_sound(&dirs, "ring_in.txt"), None);
-        let _ = std::fs::remove_dir_all(&d);
     }
 
     #[test]

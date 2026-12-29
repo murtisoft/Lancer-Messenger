@@ -1,0 +1,13 @@
+// Where keyboard focus last landed (window coordinates), so a scrolling page can bring it into view.
+export global FocusSpot {
+    out property <length> x;
+    out property <length> y;
+    out property <length> height;
+    out property <int> serial;   // counts the reports
+    public function report(at: Point, h: length) {
+        self.x = at.x;
+        self.y = at.y;
+        self.height = h;
+        self.serial += 1;
+    }
+}

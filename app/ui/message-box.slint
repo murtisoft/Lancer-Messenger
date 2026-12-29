@@ -1,0 +1,146 @@
+import { Tr } from "tr.slint";
+import { Theme } from "theme.slint";
+import { EmojiBridge } from "types.slint";
+import { IconButton, KeyFocus, Scrollbar, ContextMenu } from "controls.slint";
+import { Icons } from "icons.slint";
+import { MessageInput } from "message-input.slint";
+
+// The message box: text input with its context menu, and the attach, emoji and send buttons.
+export component MessageBox inherits Rectangle {
+    in property <string> title;
+    in property <bool> chat-open;
+    in property <bool> attach-enabled;
+    in property <bool> can-paste;
+    in property <bool> emoji-available;
+    callback send(string);
+    callback typing(bool);
+    callback paste() -> bool;
+    callback attach();
+    callback toggle-emoji();
+
+    public function clear() { input.clear(); }
+    public function focus-input() { input.focus-input(); }
+    public function insert(text: string) { input.insert(text); }
+    public function paste-text() { input.paste-text(); }
+
+    // message box height: one line is `Theme.input-height`; it grows with the text up to 6 lines, then scrolls
+    property <length> line-h: Math.ceil(Theme.font-md * 1.3 / 1px) * 1px;   // 1.3 = LINE_FACTOR in emoji/bridge.rs
+    property <length> box-h: Math.max(Theme.input-height, Math.min(Math.ceil(input.content-height / 1px * EmojiBridge.scale) / EmojiBridge.scale * 1px, 6 * root.line-h) + 2 * Theme.space-md);   // whole pixels keep the text sharp
+    out property <length> wanted-height: root.box-h + 2 * Theme.space-lg;
+
+    Rectangle {
+        x: Theme.space-lg;
+        y: Theme.space-lg;
+        width: parent.width - 2 * Theme.space-lg;
+        height: root.box-h;
+        border-radius: Theme.radius-md;
+        background: Theme.bg-input;
+        opacity: root.chat-open ? 1.0 : 0.5;
+
+        HorizontalLayout {
+            padding-left: Theme.space-md;
+            padding-right: Theme.space-sm;
+            spacing: Theme.space-sm;
+            Rectangle {
+                property <length> menu-x: 0px;
+                property <length> menu-y: 0px;
+                property <bool> has-sel: input.has-selection;
+                input-menu := ContextMenu {
+                    x: parent.menu-x;
+                    y: parent.menu-y - self.height;     // opens upwards: the box is at the window's bottom
+                    items: [Tr.t("Cut", @tr("ChatView" => "Cut")), Tr.t("Copy", @tr("ChatView" => "Copy")), Tr.t("Paste", @tr("ChatView" => "Paste")), Tr.t("Select all", @tr("ChatView" => "Select all"))];
+                    enabled-items: [parent.has-sel, parent.has-sel, root.can-paste, input.text != ""];
+                    chosen(i) => {
+                        if (i == 0) { input.cut(); }
+                        else if (i == 1) { input.copy(); }
+                        else if (i == 2) { if (!root.paste()) { input.paste-text(); } }   // image/files first, like Ctrl+V
+                        else { input.select-all(); }
+                        input.focus-input();
+                    }
+                }
+                input := MessageInput {
+                    enabled: root.chat-open;
+                    accessible-label: root.chat-open ? Tr.f("Message {}", @tr("ChatView" => "Message {}", root.title), root.title) : Tr.t("Select a contact to start chatting", @tr("ChatView" => "Select a contact to start chatting"));
+                    x: 0px;                         // a child without x/y is centred, which shifted the text by 6px
+                    width: parent.width - 12px;     // room for the scrollbar
+                    height: parent.height;
+                    changed text => { root.typing(self.text != ""); }
+                    paste-requested() => { return root.chat-open && root.paste(); }
+                    right-clicked(x, y) => {
+                        parent.menu-x = x;
+                        parent.menu-y = y;
+                        input-menu.show();
+                    }
+                    accepted => {
+                        if (self.text != "" && root.chat-open) { root.send(self.text); }
+                        self.clear();
+                    }
+                }
+                if input.content-height > input.height: Scrollbar {
+                    x: parent.width - self.width - 2px;
+                    y: 2px;
+                    height: parent.height - 4px;
+                    view: input.height;
+                    content: input.content-height;
+                    offset <=> input.viewport-y;
+                }
+                if input.text == "": Text {
+                    text: root.chat-open ? Tr.f("Message {}", @tr("ChatView" => "Message {}", root.title), root.title) : Tr.t("Select a contact to start chatting", @tr("ChatView" => "Select a contact to start chatting"));
+                    color: Theme.text-muted;
+                    font-size: Theme.font-md;
+                    vertical-alignment: center;
+                    width: parent.width;
+                    height: parent.height;
+                    overflow: elide;
+                }
+            }
+            VerticalLayout {
+                alignment: center;
+                IconButton {
+                    large: true;
+                    accessible-label: Tr.t("Attach file", @tr("ChatView" => "Attach file"));
+                    icon: Icons.attach;
+                    icon-off: Icons.attach-off;
+                    fallback: Icons.fallback-attach;
+                    hover-bg: Theme.bg-selected.brighter(0.2);
+                    enabled: root.attach-enabled;
+                    clicked => { if (root.attach-enabled) { root.attach(); } }
+                }
+            }
+            VerticalLayout {
+                alignment: center;
+                IconButton { large: true; accessible-label: Tr.t("Emoji", @tr("ChatView" => "Emoji")); icon: Icons.drawer; icon-off: Icons.drawer-off; fallback: Icons.fallback-drawer; hover-bg: Theme.bg-selected.brighter(0.2); enabled: root.chat-open && root.emoji-available; clicked => { if (root.chat-open && root.emoji-available) { root.toggle-emoji(); } } }
+            }
+            VerticalLayout {
+                alignment: center;
+                send-button := Rectangle {
+                    width: Theme.touch ? 44px : 36px;
+                    height: Theme.touch ? 44px : 32px;
+                    border-radius: Theme.radius-sm;
+                    background: !root.chat-open ? Theme.bg-selected : send-touch.has-hover ? Theme.accent-hover : Theme.accent;
+                    Image {
+                        source: root.chat-open ? Icons.send : Icons.send-off;
+                        width: Icons.size-small;
+                        height: Icons.size-small;
+                        x: (parent.width - self.width) / 2;
+                        y: (parent.height - self.height) / 2;
+                        image-fit: contain;
+                    }
+                    if Icons.send.width == 0: Text { x: 0; y: 0; width: parent.width; height: parent.height; text: Icons.glyph-send; color: Theme.text-on-accent; font-size: Theme.font-md; horizontal-alignment: center; vertical-alignment: center; }
+                    function submit() {
+                        if (input.text != "" && root.chat-open) { root.send(input.text); }
+                        input.clear();
+                    }
+                    accessible-role: button;
+                    accessible-label: Tr.t("Send", @tr("ChatView" => "Send"));
+                    accessible-action-default => { if (root.chat-open) { send-button.submit(); } }
+                    KeyFocus { border-radius: send-button.border-radius; enabled: root.chat-open; activate => { send-button.submit(); } }
+                    send-touch := TouchArea {
+                        enabled: root.chat-open;
+                        clicked => { send-button.submit(); }
+                    }
+                }
+            }
+        }
+    }
+}

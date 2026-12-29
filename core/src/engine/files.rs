@@ -21,6 +21,16 @@ use crate::{
     transfer::{hash_file, IncomingTransfer, OutgoingTransfer},
 };
 
+mod cards;
+mod incoming;
+mod sending;
+mod sink;
+
+pub(super) use incoming::handle;
+use cards::{Ended, history_picture, make_preview, save_ended, save_file_line};
+use sending::{pump, queue_ahead};
+use sink::{Sink, create_sink, save_sink};
+
 /// Unanswered or running incoming transfers allowed per peer.
 const MAX_INCOMING_PER_PEER: usize = 16;
 
@@ -29,49 +39,6 @@ const MAX_GROUP_MARKS_PER_PEER: usize = 64;
 
 type Key = (UserId, Uuid);
 
-/// Outgoing transfers streaming at the same time; accepted ones beyond that wait for a free slot.
-pub(super) const MAX_RUNNING_SENDS: usize = 8;
-
-/// Which waiting send starts next: nothing if `limit` are running, else the one accepted first.
-/// Items are `(key, running, queued position)`; a position means "accepted, waiting". Pure.
-pub(super) fn next_queued<K: Clone>(items: &[(K, bool, Option<u64>)], limit: usize) -> Option<K> {
-    if items.iter().filter(|i| i.1).count() >= limit {
-        return None;
-    }
-    items.iter().filter_map(|(k, _, q)| q.map(|q| (q, k))).min_by_key(|(q, _)| *q).map(|(_, k)| k.clone())
-}
-
-/// How many waiting sends were accepted before the one at position `mine`. Pure.
-pub(super) fn queue_ahead(queued: impl Iterator<Item = Option<u64>>, mine: u64) -> u32 {
-    queued.flatten().filter(|q| *q < mine).count() as u32
-}
-
-/// Start waiting sends while slots are free. Call after anything that may have freed one.
-pub(super) fn pump(inner: &Arc<Inner>, files: &mut Files) {
-    loop {
-        let items: Vec<(Key, bool, Option<u64>)> = files.out.iter().map(|(k, o)| (k.clone(), o.task.is_some(), o.queued)).collect();
-        let Some(key) = next_queued(&items, MAX_RUNNING_SENDS) else { return };
-        let Some(o) = files.out.get_mut(&key) else { return };
-        o.queued = None;
-        let path = o.path.clone();
-        o.task = Some(tokio::spawn(send_loop(inner.clone(), key, path)).abort_handle());
-    }
-}
-
-struct Sink {
-    file: File,
-    part: PathBuf,
-    dest: PathBuf,
-}
-
-impl Sink {
-    /// Close and delete the partial file.
-    fn discard(self) {
-        drop(self.file);
-        let _ = std::fs::remove_file(&self.part);
-    }
-}
-
 struct OutFile {
     xfer: OutgoingTransfer,
     path: PathBuf,
@@ -79,6 +46,8 @@ struct OutFile {
     task: Option<AbortHandle>,
     /// Accepted but waiting for a free send slot (lower = earlier).
     queued: Option<u64>,
+    /// The peer got the offer (`FileOfferAck`) or already answered it: the ticks of the saved card.
+    offer_acked: bool,
 }
 
 struct InFile {
@@ -94,8 +63,11 @@ pub(super) struct Files {
     next_seq: u64,
     /// Files shared with a group chat, by share id (see `crate::share`).
     shares: HashMap<Uuid, crate::share::Share>,
-    /// Transfers that belong to a group chat share: they are not saved in the direct chat's history.
-    grouped: std::collections::HashSet<Key>,
+    /// Transfers that belong to a group chat share, with the group chat id. A received one is saved as a card
+    /// in that group chat's history; our own sends are not saved per peer (the app saves one combined card).
+    grouped: HashMap<Key, Uuid>,
+    /// Combined cards of our own group sends already saved to the history (`Engine::save_group_card`).
+    saved_cards: std::collections::HashSet<Uuid>,
 }
 
 fn pct(done: u64, total: u64) -> u64 {
@@ -116,29 +88,6 @@ fn pct_changed(last: &mut u64, done: u64, total: u64) -> bool {
     true
 }
 
-/// Create `<dir>/<name>.part`, picking `name (1).ext`, `name (2).ext`... if the name is taken.
-fn create_sink(dir: &Path, name: &str) -> Result<Sink> {
-    std::fs::create_dir_all(dir).with_context(|| format!("cannot create {}", dir.display()))?;
-    let (stem, ext) = match name.rfind('.') {
-        Some(i) if i > 0 => (&name[..i], &name[i..]),
-        _ => (name, ""),
-    };
-    for n in 0..10_000u32 {
-        let candidate = if n == 0 { name.to_string() } else { format!("{stem} ({n}){ext}") };
-        let dest = dir.join(&candidate);
-        let part = dir.join(format!("{candidate}.part"));
-        if dest.exists() {
-            continue;
-        }
-        match OpenOptions::new().write(true).create_new(true).open(&part) {
-            Ok(file) => return Ok(Sink { file, part, dest }),
-            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
-            Err(e) => return Err(e).with_context(|| format!("cannot create {}", part.display())),
-        }
-    }
-    anyhow::bail!("no free file name for {name}")
-}
-
 fn notify(inner: &Inner, ev: NotifyEvent) {
     let _ = inner.notify.send(ev);
 }
@@ -152,112 +101,6 @@ async fn hash_for_send(path: &Path) -> Result<(u64, [u8; 32], String)> {
         Ok((size, sha, name))
     })
     .await?
-}
-
-/// Pictures bigger than this are not read for a preview.
-const MAX_PREVIEW_SOURCE: u64 = 64 * 1024 * 1024;
-
-/// The picture of a finished file for the history page: the picture itself, or the first frame of a video,
-/// as `history_image::from_picture` makes it; made off the async threads.
-async fn history_picture(path: &Path) -> Option<Vec<u8>> {
-    use crate::preview::{media_kind, video_preview, MediaKind};
-    let path = path.to_path_buf();
-    tokio::task::spawn_blocking(move || {
-        let name = path.file_name()?.to_str()?.to_string();
-        let bytes = match media_kind(&name)? {
-            MediaKind::Image => {
-                if std::fs::metadata(&path).ok()?.len() > MAX_PREVIEW_SOURCE {
-                    return None;
-                }
-                std::fs::read(&path).ok()?
-            }
-            MediaKind::Video => video_preview(&path)?,
-        };
-        crate::history_image::from_picture(&bytes)
-    })
-    .await
-    .ok()
-    .flatten()
-}
-
-/// Save a finished transfer as a card in the peer's history (best effort, in the background so the
-/// packet loop never waits for a picture to be converted).
-fn save_file_line(inner: &Arc<Inner>, peer: UserId, id: Uuid, path: PathBuf, size: u64, incoming: bool) {
-    let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| "file".into());
-    let status = if incoming { format!("Saved to {}", path.display()) } else { "Sent".to_string() };
-    save_card(inner, (peer, id), name, Some(path), size, incoming, status);
-}
-
-/// A transfer that ended without a file (declined, failed, cancelled): what its card needs.
-struct Ended {
-    name: String,
-    size: u64,
-    /// The file on our disk (a send), for the picture of the card.
-    path: Option<PathBuf>,
-    incoming: bool,
-}
-
-impl InFile {
-    fn ended(&self) -> Ended {
-        Ended { name: self.xfer.name().to_string(), size: self.xfer.size(), path: None, incoming: true }
-    }
-}
-
-impl OutFile {
-    fn ended(&self) -> Ended {
-        let name = self.path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| "file".into());
-        Ended { name, size: std::fs::metadata(&self.path).map(|m| m.len()).unwrap_or(0), path: Some(self.path.clone()), incoming: false }
-    }
-}
-
-/// Save the card of a transfer that ended without a file, with its state (`Declined`, `Failed: <reason>`).
-/// Transfers of a group chat share (`grouped`) are not saved in the direct chat.
-fn save_ended(inner: &Arc<Inner>, key: &Key, grouped: bool, e: Ended, status: String) {
-    if !grouped {
-        save_card(inner, key.clone(), e.name, e.path, e.size, e.incoming, status);
-    }
-}
-
-fn save_card(inner: &Arc<Inner>, key: Key, name: String, picture_of: Option<PathBuf>, size: u64, incoming: bool, status: String) {
-    if inner.history.is_none() {
-        return;
-    }
-    let inner = inner.clone();
-    tokio::spawn(async move {
-        let Some(history) = &inner.history else { return };
-        let (peer, id) = key;
-        let picture = match &picture_of {
-            Some(p) => history_picture(p).await,
-            None => None,
-        };
-        let me = inner.net.profile();
-        let (from, sender) = if incoming { (peer.clone(), name_of(&inner, &peer)) } else { (me.id.clone(), me.shown_name().to_string()) };
-        let entry = crate::history::FileEntry { id, from, time: chrono::Local::now(), name, size, picture, status };
-        if let Err(e) = history.append_file(&crate::model::ChatId::Direct(peer.clone()), &name_of(&inner, &peer), &entry, &sender, !incoming) {
-            crate::debuglog::warn(format!("saving file history failed: {e:#}"));
-        }
-    });
-}
-
-/// The preview of the file at `path` (a picture, or an H.264 video), made off the async threads.
-async fn make_preview(path: &Path) -> Option<Vec<u8>> {
-    use crate::preview::{image_preview, media_kind, video_preview, MediaKind};
-    let path = path.to_path_buf();
-    tokio::task::spawn_blocking(move || {
-        let name = path.file_name()?.to_str()?.to_string();
-        match media_kind(&name)? {
-            MediaKind::Image => {
-                if std::fs::metadata(&path).ok()?.len() > MAX_PREVIEW_SOURCE {
-                    return None;
-                }
-                image_preview(&std::fs::read(&path).ok()?)
-            }
-            MediaKind::Video => video_preview(&path),
-        }
-    })
-    .await
-    .ok()
-    .flatten()
 }
 
 impl Engine {
@@ -319,7 +162,12 @@ impl Engine {
                 s.add(peer.clone(), *id);
             }
         }
-        self.inner.files.lock().unwrap().shares.insert(share, s);
+        let mut files = self.inner.files.lock().unwrap();
+        let Files { shares, out, .. } = &mut *files;
+        // forget the shares that have nothing left to send or cancel
+        shares.retain(|_, old| old.transfers().iter().any(|t| out.contains_key(t)));
+        shares.insert(share, s);
+        drop(files);
         (share, results)
     }
 
@@ -332,6 +180,27 @@ impl Engine {
         Ok(())
     }
 
+    /// Save the combined card of a finished group send (one file shared with a group chat) in that group chat's
+    /// history: `id` is the card's id, `status` its text (`Sent to 3 of 4`, `Declined by them`, `Failed: ...`),
+    /// `ticks` the ticks of an outgoing card. Saved once per `id`; a repeat is ignored. Best effort, in the background.
+    pub fn save_group_card(&self, group: Uuid, id: Uuid, name: String, size: u64, path: PathBuf, status: String, ticks: crate::delivery::Ticks) {
+        if self.inner.history.is_none() || !self.inner.files.lock().unwrap().saved_cards.insert(id) {
+            return;
+        }
+        let inner = self.inner.clone();
+        tokio::spawn(async move {
+            let Some(history) = &inner.history else { return };
+            let chat = ChatId::GroupChat(group);
+            let Some(title) = history_title(&inner, history, &chat) else { return };
+            let picture = history_picture(&path).await;
+            let me = inner.net.profile();
+            let entry = crate::history::FileEntry { id, from: me.id.clone(), time: chrono::Local::now(), name, size, picture, status };
+            if let Err(e) = history.append_file_ticks(&chat, &title, &entry, me.shown_name(), true, Some(ticks)) {
+                crate::debuglog::warn(format!("saving group file history failed: {e:#}"));
+            }
+        });
+    }
+
     /// Send the offer of an already hashed file to `to` and register the transfer.
     async fn offer_file(&self, to: &UserId, path: &Path, info: &(u64, [u8; 32], String), group: Option<Uuid>) -> Result<Uuid> {
         let (size, sha, name) = info.clone();
@@ -339,9 +208,9 @@ impl Engine {
         let xfer = OutgoingTransfer::new(id, name, size, sha);
         let offer = xfer.offer();
         let key = (to.clone(), id);
-        self.inner.files.lock().unwrap().out.insert(key.clone(), OutFile { xfer, path: path.to_path_buf(), last_pct: u64::MAX, task: None, queued: None });
+        self.inner.files.lock().unwrap().out.insert(key.clone(), OutFile { xfer, path: path.to_path_buf(), last_pct: u64::MAX, task: None, queued: None, offer_acked: false });
         if group.is_some() {
-            self.inner.files.lock().unwrap().grouped.insert(key.clone());
+            self.inner.files.lock().unwrap().grouped.insert(key.clone(), group.unwrap_or_default());
         }
         if let Some(group) = group {
             let _ = self.inner.net.send(to, Packet::FileGroup { id, group }).await; // right before the offer
@@ -437,163 +306,6 @@ impl Engine {
     }
 }
 
-/// Route one incoming file packet.
-pub(super) async fn handle(inner: &Arc<Inner>, from: UserId, packet: Packet, out: &mut Vec<Event>) {
-    let mut reply: Option<Packet> = None;
-    match packet {
-        Packet::FileOffer { id, name, size, sha256 } => {
-            let mut files = inner.files.lock().unwrap();
-            let key = (from.clone(), id);
-            if files.inc.contains_key(&key) {
-                return;
-            }
-            let from_peer = files.inc.keys().filter(|(p, _)| *p == from).count();
-            let made = if from_peer >= MAX_INCOMING_PER_PEER {
-                None
-            } else {
-                IncomingTransfer::new(id, &name, size, sha256, inner.max_file_size).ok()
-            };
-            match made {
-                Some(xfer) => {
-                    let name = xfer.name().to_string();
-                    files.inc.insert(key, InFile { xfer, last_pct: u64::MAX, sink: None });
-                    notify(inner, NotifyEvent::FileOffer { from: from.clone() });
-                    out.push(Event::FileOffered { from: from.clone(), id, name, size });
-                }
-                None => {
-                    files.grouped.remove(&key); // its `FileGroup` mark is of no use now
-                    reply = Some(Packet::FileResponse { id, accept: false }); // too large / too many
-                }
-            }
-        }
-        Packet::FilePreview { id, webp } => {
-            // only for an offer we hold, and only a small, valid WebP: the peer is not trusted
-            let known = inner.files.lock().unwrap().inc.contains_key(&(from.clone(), id));
-            if known && crate::preview::is_valid(&webp) {
-                out.push(Event::FilePreview { from: from.clone(), id, webp });
-            }
-        }
-        Packet::FileResponse { id, accept } => {
-            let mut files = inner.files.lock().unwrap();
-            let key = (from.clone(), id);
-            let seq = files.next_seq;
-            files.next_seq += 1;
-            let Some(o) = files.out.get_mut(&key) else { return };
-            if o.task.is_some() || o.queued.is_some() {
-                if !accept {
-                    fail_out(inner, &mut files, &key, "cancelled by peer", out);
-                }
-                return;
-            }
-            match o.xfer.on_response(accept) {
-                Ok(()) if accept => {
-                    o.queued = Some(seq); // starts now, or when one of the running sends is done
-                }
-                Ok(()) => {
-                    if let Some(f) = files.out.remove(&key) {
-                        let grouped = files.grouped.remove(&key);
-                        save_ended(inner, &key, grouped, f.ended(), "Declined by them".into());
-                    }
-                    out.push(Event::FileRejected { peer: from.clone(), id });
-                }
-                Err(e) => fail_out(inner, &mut files, &key, &e.to_string(), out),
-            }
-            pump(inner, &mut files);
-            // still waiting after `pump`: tell the receiver, so it does not wonder what takes so long
-            if let Some(q) = files.out.get(&key).and_then(|o| o.queued) {
-                let ahead = queue_ahead(files.out.values().map(|o| o.queued), q);
-                reply = Some(Packet::FileQueued { id, ahead });
-            }
-        }
-        Packet::FileGroup { id, group } => {
-            let mut files = inner.files.lock().unwrap();
-            if files.grouped.iter().filter(|(p, _)| *p == from).count() >= MAX_GROUP_MARKS_PER_PEER {
-                return; // a peer cannot make us remember endless marks
-            }
-            files.grouped.insert((from.clone(), id));
-            out.push(Event::FileGroup { from: from.clone(), id, group });
-        }
-        Packet::FileQueued { id, ahead } => {
-            // only for a request we accepted and are still receiving, and only once data has not started
-            let files = inner.files.lock().unwrap();
-            if let Some(e) = files.inc.get(&(from.clone(), id)) {
-                if e.sink.is_some() && e.xfer.progress().0 == 0 {
-                    out.push(Event::FileQueued { from: from.clone(), id, ahead });
-                }
-            }
-        }
-        Packet::FileChunk { id, seq, data } => {
-            let mut files = inner.files.lock().unwrap();
-            let key = (from.clone(), id);
-            let Some(entry) = files.inc.get_mut(&key) else { return };
-            let result = entry.xfer.on_chunk(seq, &data).map_err(|e| e.to_string()).and_then(|()| match &mut entry.sink {
-                Some(sink) => sink.file.write_all(&data).map_err(|e| format!("cannot write file: {e}")),
-                None => Err("no file open".to_string()),
-            });
-            match result {
-                Ok(()) => {
-                    let (done, total) = entry.xfer.progress();
-                    if pct_changed(&mut entry.last_pct, done, total) {
-                        out.push(Event::FileProgress { peer: from.clone(), id, done, total, incoming: true });
-                    }
-                }
-                Err(reason) => {
-                    fail_in(inner, &mut files, &key, &reason, out);
-                    reply = Some(Packet::FileCancel { id });
-                }
-            }
-        }
-        Packet::FileDone { id } => {
-            let mut files = inner.files.lock().unwrap();
-            let key = (from.clone(), id);
-            let Some(entry) = files.inc.get_mut(&key) else { return };
-            let size = entry.xfer.size();
-            let result = entry.xfer.on_done().map_err(|e| e.to_string()).and_then(|()| {
-                let sink = entry.sink.take().ok_or_else(|| "no file open".to_string())?;
-                let Sink { file, part, dest } = sink;
-                let synced = file.sync_all().map_err(|e| format!("cannot write file: {e}"));
-                drop(file);
-                match synced.and_then(|()| std::fs::rename(&part, &dest).map_err(|e| format!("cannot save file: {e}"))) {
-                    Ok(()) => Ok(dest),
-                    Err(e) => {
-                        let _ = std::fs::remove_file(&part);
-                        Err(e)
-                    }
-                }
-            });
-            match result {
-                Ok(path) => {
-                    files.inc.remove(&key);
-                    let grouped = files.grouped.remove(&key);
-                    notify(inner, NotifyEvent::FileComplete { peer: from.clone() });
-                    if !grouped {
-                        save_file_line(inner, from.clone(), id, path.clone(), size, true);
-                    }
-                    out.push(Event::FileCompleted { peer: from.clone(), id, incoming: true, path });
-                }
-                Err(reason) => {
-                    fail_in(inner, &mut files, &key, &reason, out);
-                    reply = Some(Packet::FileCancel { id });
-                }
-            }
-        }
-        Packet::FileCancel { id } => {
-            let mut files = inner.files.lock().unwrap();
-            let key = (from.clone(), id);
-            if files.inc.contains_key(&key) {
-                fail_in(inner, &mut files, &key, "cancelled by peer", out);
-            } else if files.out.contains_key(&key) {
-                fail_out(inner, &mut files, &key, "cancelled by peer", out);
-            }
-            pump(inner, &mut files);
-        }
-        _ => {}
-    }
-    if let Some(p) = reply {
-        let _ = inner.net.send(&from, p).await;
-    }
-}
-
 /// Debug log line for a failure that is returned to the caller; only the root cause (no file names or paths).
 fn log_fail(what: &str, e: &anyhow::Error) {
     crate::debuglog::warn(format!("{what}: {}", e.root_cause()));
@@ -633,121 +345,7 @@ pub(super) fn fail_peer(inner: &Arc<Inner>, peer: &UserId, out: &mut Vec<Event>)
         fail_in(inner, &mut files, &key, "connection lost", out);
         fail_out(inner, &mut files, &key, "connection lost", out);
     }
+    // marks whose offer never arrived would otherwise fill the peer's limit for good
+    files.grouped.retain(|(p, _), _| p != peer);
     pump(inner, &mut files);
-}
-
-/// Stream the file to the peer, then report the outcome.
-async fn send_loop(inner: Arc<Inner>, key: Key, path: PathBuf) {
-    let result = send_data(&inner, &key, &path).await;
-    let (peer, id) = key.clone();
-    let event = match result {
-        Ok(()) => {
-            let grouped = {
-                let mut files = inner.files.lock().unwrap();
-                files.out.remove(&key);
-                let grouped = files.grouped.remove(&key);
-                pump(&inner, &mut files);
-                grouped
-            };
-            notify(&inner, NotifyEvent::FileComplete { peer: peer.clone() });
-            if !grouped {
-                let size = std::fs::metadata(&path).map(|m| m.len()).unwrap_or(0);
-                save_file_line(&inner, peer.clone(), id, path.clone(), size, false);
-            }
-            Event::FileCompleted { peer, id, incoming: false, path }
-        }
-        Err(e) => {
-            // Already removed means it was cancelled; the canceller reports it.
-            let removed = {
-                let mut files = inner.files.lock().unwrap();
-                files.out.remove(&key).map(|o| (o.ended(), files.grouped.remove(&key)))
-            };
-            let Some((ended, grouped)) = removed else { return };
-            save_ended(&inner, &key, grouped, ended, format!("Failed: {e:#}"));
-            pump(&inner, &mut inner.files.lock().unwrap());
-            let _ = inner.net.send(&peer, Packet::FileCancel { id }).await;
-            crate::debuglog::warn(format!("file send failed ({peer}): {e:#}"));
-            notify(&inner, NotifyEvent::FileFailed { peer: peer.clone() });
-            Event::FileFailed { peer, id, incoming: false, reason: format!("{e:#}") }
-        }
-    };
-    let _ = inner.events.send(event).await;
-}
-
-async fn send_data(inner: &Arc<Inner>, key: &Key, path: &Path) -> Result<()> {
-    let mut file = tokio::fs::File::open(path).await.with_context(|| format!("cannot open {}", path.display()))?;
-    let (peer, id) = key.clone();
-    loop {
-        let mut buf = vec![0u8; FILE_CHUNK_SIZE];
-        let mut n = 0;
-        while n < buf.len() {
-            let read = file.read(&mut buf[n..]).await?;
-            if read == 0 {
-                break;
-            }
-            n += read;
-        }
-        if n == 0 {
-            break;
-        }
-        buf.truncate(n);
-        let (packet, progress) = {
-            let mut files = inner.files.lock().unwrap();
-            let o = files.out.get_mut(key).context("cancelled")?;
-            let packet = o.xfer.chunk(buf)?;
-            let (done, total) = o.xfer.progress();
-            (packet, pct_changed(&mut o.last_pct, done, total).then_some((done, total)))
-        };
-        inner.net.send(&peer, packet).await?;
-        if let Some((done, total)) = progress {
-            let _ = inner.events.send(Event::FileProgress { peer: peer.clone(), id, done, total, incoming: false }).await;
-        }
-    }
-    let packet = {
-        let mut files = inner.files.lock().unwrap();
-        files.out.get_mut(key).context("cancelled")?.xfer.finish()?
-    };
-    inner.net.send(&peer, packet).await
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    /// `(key, running, queue position)`
-    type Item = (u32, bool, Option<u64>);
-
-    #[test]
-    fn nothing_waiting_means_nothing_to_start() {
-        assert_eq!(next_queued::<u32>(&[], 8), None);
-        let items: Vec<Item> = vec![(1, true, None), (2, true, None)];
-        assert_eq!(next_queued(&items, 8), None);
-    }
-
-    #[test]
-    fn free_slots_go_to_the_longest_waiting_send() {
-        let items: Vec<Item> = vec![(1, true, None), (2, false, Some(7)), (3, false, Some(4)), (4, false, Some(9))];
-        assert_eq!(next_queued(&items, 8), Some(3));
-    }
-
-    #[test]
-    fn a_waiting_receiver_is_told_how_many_are_ahead() {
-        let queued = [Some(1), None, Some(5), Some(3)];
-        assert_eq!(queue_ahead(queued.into_iter(), 1), 0, "next in line");
-        assert_eq!(queue_ahead(queued.into_iter(), 4), 2);
-        assert_eq!(queue_ahead(queued.into_iter(), 6), 3, "running sends (None) do not count");
-    }
-
-    #[test]
-    fn a_full_house_waits_and_a_finished_send_frees_a_slot() {
-        let mut items: Vec<Item> = (0..8).map(|k| (k, true, None)).collect();
-        items.push((100, false, Some(1)));
-        items.push((101, false, Some(2)));
-        assert_eq!(next_queued(&items, MAX_RUNNING_SENDS), None, "8 are running");
-        items.remove(3); // one failed or finished: its entry is gone
-        assert_eq!(next_queued(&items, MAX_RUNNING_SENDS), Some(100), "first accepted, first served");
-        items.iter_mut().find(|i| i.0 == 100).unwrap().1 = true; // it started
-        items.iter_mut().find(|i| i.0 == 100).unwrap().2 = None;
-        assert_eq!(next_queued(&items, MAX_RUNNING_SENDS), None, "full again");
-    }
 }

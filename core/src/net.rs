@@ -28,7 +28,7 @@ use tokio::{
 use crate::{
     identity::{Identity, UserId},
     model::Profile,
-    protocol::Packet,
+    protocol::{Packet, CAPS},
     secure::{self, RemoteKey, SecureReader, SecureWriter},
     trust::{Trust, TrustStore},
 };
@@ -63,6 +63,8 @@ struct Conn {
     reader: AbortHandle,
     /// Remote IP of the TCP connection (None for in-memory test streams).
     ip: Option<IpAddr>,
+    /// Capability bits the peer announced in its `Hello`.
+    caps: u32,
 }
 
 struct Inner {
@@ -174,6 +176,11 @@ impl Network {
         self.inner.conns.lock().unwrap().get(id).and_then(|c| c.ip)
     }
 
+    /// Whether the live connection to `id` announced all bits of `cap` (false if not connected).
+    pub fn peer_supports(&self, id: &UserId, cap: u32) -> bool {
+        self.inner.conns.lock().unwrap().get(id).is_some_and(|c| c.caps & cap == cap)
+    }
+
     pub fn is_connected(&self, id: &UserId) -> bool {
         self.inner.conns.lock().unwrap().contains_key(id)
     }
@@ -252,7 +259,7 @@ async fn accept_loop(inner: Arc<Inner>, listener: TcpListener) {
     }
 }
 
-type Handshaken<S> = (Profile, RemoteKey, SecureReader<ReadHalf<S>>, SecureWriter<WriteHalf<S>>);
+type Handshaken<S> = (Profile, u32, RemoteKey, SecureReader<ReadHalf<S>>, SecureWriter<WriteHalf<S>>);
 
 /// Noise handshake, then exchange `Hello` over the encrypted channel.
 async fn handshake<S>(stream: S, inner: &Inner, initiator: bool) -> Result<Handshaken<S>>
@@ -263,11 +270,11 @@ where
         timeout(IO_TIMEOUT, secure::handshake(stream, &inner.private_key, initiator))
             .await
             .context("noise handshake timed out")??;
-    let hello = Packet::Hello { profile: inner.me.lock().unwrap().clone() };
+    let hello = Packet::Hello { profile: inner.me.lock().unwrap().clone(), caps: CAPS };
     wr.write_packet(&hello).await?;
     let first = timeout(IO_TIMEOUT, rd.read_packet()).await.context("hello timed out")??;
     match first {
-        Packet::Hello { profile } => Ok((profile, remote, rd, wr)),
+        Packet::Hello { profile, caps } => Ok((profile, caps, remote, rd, wr)),
         other => bail!("expected Hello, got {other:?}"),
     }
 }
@@ -276,7 +283,7 @@ async fn establish<S>(inner: Arc<Inner>, stream: S, outgoing: bool, ip: Option<I
 where
     S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
 {
-    let (peer, remote_key, rd, wr) = handshake(stream, &inner, outgoing).await?;
+    let (peer, caps, remote_key, rd, wr) = handshake(stream, &inner, outgoing).await?;
     if peer.id == inner.my_id {
         bail!("refusing connection to self");
     }
@@ -308,7 +315,7 @@ where
         // Spawned while holding the lock so a fast-ending reader can't clean up before we insert.
         let reader = tokio::spawn(read_loop(inner.clone(), peer_id.clone(), conn_id, rd));
         tokio::spawn(write_loop(inner.clone(), peer_id.clone(), conn_id, wr, rx));
-        conns.insert(peer_id.clone(), Conn { conn_id, dialer, tx, reader: reader.abort_handle(), ip });
+        conns.insert(peer_id.clone(), Conn { conn_id, dialer, tx, reader: reader.abort_handle(), ip, caps });
     }
 
     let _ = inner.events.send(NetEvent::Connected(peer)).await;

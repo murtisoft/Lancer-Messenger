@@ -6,12 +6,22 @@ use std::{fs, path::PathBuf};
 use chrono::{Local, NaiveDate, TimeZone};
 use uuid::Uuid;
 
-use super::*;
+use super::{
+    file_tests::{temp_history, TempHistory},
+    *,
+};
 use crate::identity::UserId;
 
 const BOB: &str = "AA:BB:CC:DD:EE:FF@bob";
 const BOB_STEM: &str = "AABBCCDDEEFF_bob";
-const FAKE_WEBP: &[u8] = b"RIFF\x04\0\0\0WEBPxxxx";
+
+/// A small real avatar, as WebP.
+fn avatar() -> Vec<u8> {
+    let img = image::DynamicImage::ImageRgb8(image::ImageBuffer::from_pixel(30, 20, image::Rgb([200, 30, 30])));
+    let mut png = Vec::new();
+    img.write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png).unwrap();
+    crate::history_image::from_picture(&png).unwrap()
+}
 
 fn uid(s: &str) -> UserId {
     UserId(s.into())
@@ -26,9 +36,10 @@ fn oct(day: u32) -> NaiveDate {
 }
 
 /// A history in `<tmp>/ChatLogs` with its `Avatars` folder next to it, like the real data directory.
-fn setup() -> (History, PathBuf) {
-    let base = std::env::temp_dir().join(format!("lancer-t-{}", Uuid::new_v4()));
-    (History::new(base.join("ChatLogs")), base.join("Avatars"))
+fn setup() -> (TempHistory, PathBuf) {
+    let h = temp_history(Some("ChatLogs"));
+    let avatars = h.dir().with_file_name("Avatars");
+    (h, avatars)
 }
 
 fn said(chat: &ChatId, from: &str, text: &str, day: u32, hour: u32) -> Message {
@@ -76,13 +87,12 @@ fn a_new_group_chat_after_a_restart_gets_its_own_file_and_the_next_number() {
     assert_eq!(name, format!("Cat_Grp2_{}_{}.html", Local::now().date_naive().format("%Y-%m-%d"), group_id(&second)));
     assert!(again.load(&ChatId::GroupChat(second), None).unwrap().is_empty(), "a new group chat starts empty");
     assert_eq!(again.load(&first_chat, None).unwrap()[0].text, "hello group", "the first one is still found by its ID");
-    fs::remove_dir_all(h.dir().parent().unwrap()).ok();
 }
 
 #[test]
 fn an_avatar_is_embedded_once_and_every_header_only_names_its_class() {
     let (h, avatars) = setup();
-    crate::avatar_cache::store_if_changed(&avatars, &uid(BOB), "Bob", FAKE_WEBP).unwrap();
+    crate::avatar_cache::store_if_changed(&avatars, &uid(BOB), "Bob", &avatar()).unwrap();
     let chat = bob_chat();
     // bob, cat, bob: two headers for bob, one for cat (who has no avatar)
     for (from, text) in [(BOB, "one"), ("CC:CC@cat", "two"), (BOB, "three")] {
@@ -95,7 +105,6 @@ fn an_avatar_is_embedded_once_and_every_header_only_names_its_class() {
     assert!(!html.contains("<img class=\"av\""), "no linked avatars any more");
     assert!(html.contains("border-radius:20%"), "rounded squares, not circles");
     assert_eq!(h.load_from(&chat, None, oct(10)).unwrap().len(), 3, "the style line does not disturb loading");
-    fs::remove_dir_all(h.dir().parent().unwrap()).ok();
 }
 
 #[test]
@@ -104,10 +113,10 @@ fn a_changed_sender_is_rewritten_in_the_shown_days_only() {
     let chat = bob_chat();
     h.append(&chat, "Bob", &said(&chat, BOB, "old day", 9, 9), "Bob", false).unwrap();
     h.append(&chat, "Bob", &said(&chat, BOB, "today", 12, 9), "Bob", false).unwrap();
-    crate::avatar_cache::store_if_changed(&avatars, &uid(BOB), "Bob", FAKE_WEBP).unwrap();
+    crate::avatar_cache::store_if_changed(&avatars, &uid(BOB), "Bob", &avatar()).unwrap();
 
     // on the 12th the 11th and 12th are shown; the 9th is left alone
-    assert_eq!(h.update_sender_on(&uid(BOB), "Robert", Some(FAKE_WEBP), oct(12)).unwrap(), 1);
+    assert_eq!(h.update_sender_on(&uid(BOB), "Robert", Some(&avatar()), oct(12)).unwrap(), 1);
     let new = fs::read_to_string(h.path_for_day(&chat, oct(12))).unwrap();
     assert!(new.contains("data-name=\"Robert\"") && new.contains("<span class=\"who\">Robert</span>"));
     assert!(new.contains("<title>Robert</title>") && new.contains("<h1>Robert</h1>"), "the chat with them is retitled");
@@ -116,6 +125,5 @@ fn a_changed_sender_is_rewritten_in_the_shown_days_only() {
     assert!(old.contains("data-name=\"Bob\"") && !old.contains("Robert"));
 
     assert_eq!(h.load_from(&chat, None, oct(12)).unwrap()[0].sender, "Robert");
-    assert_eq!(h.update_sender_on(&uid(BOB), "Robert", Some(FAKE_WEBP), oct(12)).unwrap(), 0, "nothing new, nothing written");
-    fs::remove_dir_all(h.dir().parent().unwrap()).ok();
+    assert_eq!(h.update_sender_on(&uid(BOB), "Robert", Some(&avatar()), oct(12)).unwrap(), 0, "nothing new, nothing written");
 }

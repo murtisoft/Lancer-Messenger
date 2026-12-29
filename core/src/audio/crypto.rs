@@ -17,7 +17,7 @@ use hkdf::Hkdf;
 use sha2::Sha256;
 use uuid::Uuid;
 
-use super::packet::{VoicePacket, HEADER_LEN};
+use super::packet::{VoicePacket, HEADER_LEN, MAX_PAYLOAD};
 
 pub const SECRET_LEN: usize = 32;
 const TAG_LEN: usize = 16;
@@ -70,6 +70,7 @@ impl VoiceKeys {
     /// Check and decrypt a received packet; fails if it was altered or made with another key.
     pub fn open(&self, bytes: &[u8]) -> Result<VoicePacket> {
         ensure!(bytes.len() >= HEADER_LEN + TAG_LEN, "voice packet too short ({} bytes)", bytes.len());
+        ensure!(bytes.len() <= HEADER_LEN + MAX_PAYLOAD + TAG_LEN, "voice packet too long ({} bytes)", bytes.len());
         let (header, body) = bytes.split_at(HEADER_LEN);
         let seq = u32::from_be_bytes(header[0..4].try_into().unwrap());
         let timestamp = u32::from_be_bytes(header[4..8].try_into().unwrap());
@@ -130,5 +131,13 @@ mod tests {
         let stranger = VoiceKeys::derive(&new_secret(), false);
         assert!(stranger.open(&sealed).is_err());
         assert!(caller.open(&sealed).is_err(), "a side cannot open what it sent");
+    }
+
+    #[test]
+    fn voice_crypto_rejects_an_oversized_payload() {
+        let (caller, callee) = pair();
+        let sized = |n| caller.seal(&VoicePacket { seq: n as u32, timestamp: 0, payload: vec![0; n] }).unwrap();
+        assert!(callee.open(&sized(MAX_PAYLOAD)).is_ok());
+        assert!(callee.open(&sized(MAX_PAYLOAD + 1)).is_err());
     }
 }

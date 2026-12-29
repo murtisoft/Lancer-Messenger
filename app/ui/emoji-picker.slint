@@ -1,0 +1,102 @@
+import { Theme } from "theme.slint";
+import { EmojiCell } from "types.slint";
+import { Scrollbar } from "controls.slint";
+
+export component EmojiPicker inherits Rectangle {
+    in property <length> bottom-space;   // the panel sits this far above the bottom
+    in property <[EmojiCell]> tabs;      // empty = no panel
+    in property <[EmojiCell]> cells;     // cells of the selected tab
+    in-out property <int> tab;
+    callback category(int);
+    callback cells-visible(int, int);
+    callback picked(string);
+    callback close();
+
+    // emoji picker sizes
+    property <length> cell: Theme.touch ? 44px : 36px;   // 44px: a finger
+    property <int> cols: Theme.touch ? 6 : 8;
+    property <length> tab-h: Theme.touch ? 40px : 32px;
+    property <length> grid-h: 6 * root.cell;
+
+    // ---- emoji picker ----
+    TouchArea {
+        // click anywhere outside the panel closes it
+        x: 0;
+        y: 0;
+        width: root.width;
+        height: root.height;
+        clicked => { root.close(); }
+    }
+    // ---- emoji picker: category tabs and a scrolling grid of rendered emoji. Rust renders only the rows in
+    // view (`emoji-cells-visible`); the others stay empty until scrolled to. ----
+    if root.tabs.length > 0: Rectangle {
+        width: root.cols * root.cell + 2 * Theme.space-sm + 12px;
+        height: 2 * Theme.space-sm + root.tab-h + 4px + root.grid-h;
+        x: root.width - self.width - Theme.space-lg;
+        y: root.height - root.bottom-space - self.height - Theme.space-xs;
+        background: Theme.bg-sidebar;
+        border-radius: Theme.radius-md;
+        border-width: 1px;
+        border-color: Theme.border;
+        TouchArea {}   // clicks inside the panel must not reach the closer behind it
+        Rectangle {   // lighter strip behind the category tabs
+            x: 1px;
+            y: 1px;
+            width: parent.width - 2px;
+            height: Theme.space-sm + root.tab-h + 1px;
+            background: Theme.bg-sidebar.brighter(0.25);
+            border-top-left-radius: Theme.radius-md - 1px;
+            border-top-right-radius: Theme.radius-md - 1px;
+        }
+        for t[i] in root.tabs: Rectangle {
+            x: Theme.space-sm + i * (root.cols * root.cell / root.tabs.length);
+            y: Theme.space-sm;
+            width: root.cols * root.cell / root.tabs.length;
+            height: root.tab-h;
+            border-radius: Theme.radius-sm;
+            background: i == root.tab ? Theme.bg-selected : tab-touch.has-hover ? Theme.bg-selected.with-alpha(0.5) : transparent;
+            Image { source: t.image; x: (parent.width - self.width) / 2; y: (parent.height - self.height) / 2; width: 20px; height: 20px; image-fit: contain; }
+            tab-touch := TouchArea {
+                clicked => {
+                    root.tab = i;
+                    grid.viewport-y = 0px;
+                    root.category(i);
+                }
+            }
+        }
+        grid := Flickable {
+            x: Theme.space-sm;
+            y: Theme.space-sm + root.tab-h + 4px;
+            width: root.cols * root.cell;
+            height: root.grid-h;
+            viewport-width: self.width;
+            viewport-height: Math.ceil(root.cells.length / root.cols) * root.cell;
+            changed viewport-y => {
+                // first and last cell index in view
+                root.cells-visible(
+                    Math.floor(-self.viewport-y / root.cell) * root.cols,
+                    Math.ceil((-self.viewport-y + self.height) / root.cell) * root.cols - 1);
+            }
+            for e[i] in root.cells: Rectangle {
+                x: Math.mod(i, root.cols) * root.cell;
+                y: Math.floor(i / root.cols) * root.cell;
+                width: root.cell;
+                height: root.cell;
+                border-radius: Theme.radius-sm;
+                background: cell-touch.has-hover ? Theme.bg-hover : transparent;
+                Image { source: e.image; x: (parent.width - self.width) / 2; y: (parent.height - self.height) / 2; width: 24px; height: 24px; image-fit: contain; }
+                cell-touch := TouchArea {
+                    clicked => { root.picked(e.text); }
+                }
+            }
+        }
+        Scrollbar {
+            x: Theme.space-sm + root.cols * root.cell + 2px;
+            y: grid.y;
+            height: grid.height;
+            view: grid.height;
+            content: grid.viewport-height;
+            offset <=> grid.viewport-y;
+        }
+    }
+}

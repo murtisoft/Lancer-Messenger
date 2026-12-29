@@ -1,5 +1,5 @@
 //! Several lines of message text drawn to one bitmap: hard line breaks, and soft wrapping when a
-//! width is given. Same look as `line::render_line` (colour emoji at 1.5x); the geometry is a
+//! width is given. Colour emoji are drawn at 1.5x; the geometry is a
 //! `TextLayout`. Left-to-right text only. The bitmap is `scale` times larger than the layout.
 
 use cosmic_text::{Buffer, Color, Metrics, Shaping, Weight, Wrap};
@@ -18,20 +18,32 @@ pub const TILE_H: u32 = 2048;
 /// A bound on memory, far above any real message.
 const MAX_TILES: u32 = 64;
 
+/// A byte range of the text drawn in its own colour: `(start, end, rgb)`. Ranges do not overlap and lie on
+/// character boundaries; emoji keep their own colours.
+pub type Tint = (usize, usize, [u8; 3]);
+
 /// `wrap` is the logical width at which lines wrap (`None`: never). An empty text is one empty
 /// line (1x1 transparent bitmap). `None` for unusable parameters.
+#[cfg(test)]
 pub fn render_text(text: &str, p: &LineParams, wrap: Option<f32>) -> Option<(RgbaImage, TextLayout)> {
-    let (mut tiles, layout) = draw(text, p, wrap, false, MAX_H, 1)?;
+    let (mut tiles, layout) = draw(text, p, wrap, false, &[], MAX_H, 1)?;
     Some((tiles.pop()?, layout))
 }
 
-/// `render_text` for text of any height, with the plain (non-emoji) runs optionally in bold: the
-/// bitmap comes as tiles of `TILE_H` pixels (the last one shorter), top to bottom.
-pub fn render_tiles(text: &str, p: &LineParams, wrap: Option<f32>, bold: bool) -> Option<(Vec<RgbaImage>, TextLayout)> {
-    draw(text, p, wrap, bold, TILE_H, MAX_TILES)
+/// The geometry of `text` alone, without painting a bitmap.
+pub fn layout_text(text: &str, p: &LineParams, wrap: Option<f32>) -> Option<TextLayout> {
+    draw(text, p, wrap, false, &[], MAX_H, 0).map(|(_, layout)| layout)
 }
 
-fn draw(text: &str, p: &LineParams, wrap: Option<f32>, bold: bool, tile_h: u32, max_tiles: u32) -> Option<(Vec<RgbaImage>, TextLayout)> {
+/// `render_text` for text of any height, with the plain (non-emoji) runs optionally in bold and the `tints` ranges
+/// in their own colour: the
+/// bitmap comes as tiles of `TILE_H` pixels (the last one shorter), top to bottom.
+pub fn render_tiles(text: &str, p: &LineParams, wrap: Option<f32>, bold: bool, tints: &[Tint]) -> Option<(Vec<RgbaImage>, TextLayout)> {
+    draw(text, p, wrap, bold, tints, TILE_H, MAX_TILES)
+}
+
+/// `max_tiles` 0 paints nothing and returns only the geometry.
+fn draw(text: &str, p: &LineParams, wrap: Option<f32>, bold: bool, tints: &[Tint], tile_h: u32, max_tiles: u32) -> Option<(Vec<RgbaImage>, TextLayout)> {
     if p.font_px <= 0.0 || p.scale <= 0.0 {
         return None;
     }
@@ -48,7 +60,7 @@ fn draw(text: &str, p: &LineParams, wrap: Option<f32>, bold: bool, tile_h: u32, 
         let family = r.family;
         let (base, emoji) = faces(family, size, base_h);
         let base = if bold { base.weight(Weight::BOLD) } else { base };
-        let spans = spans(&segment(text), &base, &emoji);
+        let spans = spans(&segment(text), &base, &emoji, tints);
 
         let mut buf = Buffer::new(&mut r.fonts, Metrics::new(size, base_h));
         buf.set_wrap(&mut r.fonts, if wrap.is_some() { Wrap::WordOrGlyph } else { Wrap::None });
@@ -105,10 +117,11 @@ fn draw(text: &str, p: &LineParams, wrap: Option<f32>, bold: bool, tile_h: u32, 
         }
         let height = lines.last().map_or(base_h * k, |l| l.top + l.layout.height());
 
-        let (w, h) = ((width.ceil() as u32).clamp(1, MAX_W), ((height / k).ceil() as u32).clamp(1, tile_h.saturating_mul(max_tiles)));
+        let (w, h) = ((width.ceil() as u32).clamp(1, MAX_W), ((height / k).ceil() as u32).clamp(1, tile_h.saturating_mul(max_tiles.max(1))));
         let baseline = buf.layout_runs().next().map_or(0.0, |run| run.line_y * k);
         let color = Color::rgb(p.color[0], p.color[1], p.color[2]);
-        let tiles = (0..h)
+        let painted = if max_tiles == 0 { 0 } else { h };
+        let tiles = (0..painted)
             .step_by(tile_h as usize)
             .map(|top| {
                 let mut img = RgbaImage::new(w, tile_h.min(h - top));

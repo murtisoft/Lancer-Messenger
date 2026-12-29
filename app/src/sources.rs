@@ -4,14 +4,13 @@
 use lancer_core::video::sources::{list_sources, SourceEntry, SourceKind, VideoSource};
 use slint::{ComponentHandle, ModelRc, VecModel};
 
-use crate::{MainWindow, SourceRow};
-
-const GROUPS: [(SourceKind, &str); 3] = [(SourceKind::Camera, "Cameras"), (SourceKind::Monitor, "Screens"), (SourceKind::Window, "Windows")];
+use crate::{i18n::tr, MainWindow, SourceRow};
 
 /// Headings and entries in display order; a group with no entries has no heading.
 pub fn rows_from(entries: &[SourceEntry]) -> Vec<SourceRow> {
     let mut rows = Vec::new();
-    for (kind, title) in GROUPS {
+    let groups = [(SourceKind::Camera, tr("Cameras")), (SourceKind::Monitor, tr("Screens")), (SourceKind::Window, tr("Windows"))];
+    for (kind, title) in groups {
         let mut group = entries.iter().filter(|e| e.kind() == kind).peekable();
         if group.peek().is_none() {
             continue;

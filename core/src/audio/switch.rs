@@ -105,6 +105,9 @@ pub struct Switch<D: Io> {
     handle: D::Handle,
     device: Option<D>,
     wanted: Option<String>,
+    /// The device list as it was when the wanted device, though listed, failed to open. While the list
+    /// stays like that the fallback is left alone.
+    refused: Option<Vec<String>>,
     /// The last failure written to the debug log (`poll` retries every second: the same failure is logged once).
     last_error: Option<String>,
 }
@@ -115,7 +118,7 @@ pub type SpeakerSwitch = Switch<Speaker>;
 impl<D: Io> Switch<D> {
     /// Open `wanted` (`None` = default); the handle exists even when nothing could be opened.
     pub fn new(wanted: Option<String>) -> Switch<D> {
-        let mut s = Switch { handle: D::Handle::default(), device: None, wanted, last_error: None };
+        let mut s = Switch { handle: D::Handle::default(), device: None, wanted, refused: None, last_error: None };
         s.reopen();
         s
     }
@@ -139,8 +142,20 @@ impl<D: Io> Switch<D> {
         if matches!(&in_use, Some((name, false)) if self.wanted.as_deref().map_or(true, |w| w == name)) {
             return None;
         }
-        let again = should_reopen(in_use.as_ref().map(|(n, f)| (n.as_str(), *f)), self.wanted.as_deref(), &D::names(), D::has_default());
-        again.then(|| self.reopen())
+        let names = D::names();
+        if self.refused.as_ref().is_some_and(|l| *l != names) {
+            self.refused = None; // something was plugged or unplugged: worth another try
+        }
+        let failed = matches!(&in_use, Some((_, true)));
+        if self.refused.is_some() && in_use.is_some() && !failed {
+            return None;
+        }
+        if !should_reopen(in_use.as_ref().map(|(n, f)| (n.as_str(), *f)), self.wanted.as_deref(), &names, D::has_default()) {
+            return None;
+        }
+        let before = self.status();
+        let after = self.reopen();
+        (failed || after != before).then_some(after)
     }
 
     pub fn status(&self) -> Status {
@@ -162,7 +177,9 @@ impl<D: Io> Switch<D> {
 
     fn reopen(&mut self) -> Status {
         self.device = None; // release the old stream first: some drivers allow only one
-        let choice = pick(self.wanted.as_deref(), &D::names(), D::has_default());
+        self.refused = None;
+        let names = D::names();
+        let choice = pick(self.wanted.as_deref(), &names, D::has_default());
         let first = match &choice {
             Choice::Named(n) => D::open(self.handle.clone(), Some(n)),
             Choice::Default => D::open(self.handle.clone(), None),
@@ -174,11 +191,15 @@ impl<D: Io> Switch<D> {
                 Some(d)
             }
             (Err(e), Choice::Named(n)) => {
-                self.log_once(format!("audio device \"{n}\" failed ({e:#}), trying the default one"));
+                self.refused = Some(names);
+                // one message for both outcomes, so that retrying does not log again and again
                 match D::open(self.handle.clone(), None) {
-                    Ok(d) => Some(d),
-                    Err(e) => {
-                        self.log_once(format!("the default audio device failed too: {e:#}"));
+                    Ok(d) => {
+                        self.log_once(format!("audio device \"{n}\" failed ({e:#}), using the default one"));
+                        Some(d)
+                    }
+                    Err(second) => {
+                        self.log_once(format!("audio device \"{n}\" failed ({e:#}), the default one too: {second:#}"));
                         None
                     }
                 }

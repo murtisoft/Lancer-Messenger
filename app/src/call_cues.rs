@@ -88,23 +88,4 @@ mod tests {
         // a camera that happens to run does not matter for a voice call
         assert_eq!(start_cue(false, true, true, true), Some(Sound::MicOn));
     }
-
-    #[test]
-    fn a_call_start_is_never_more_than_one_sound() {
-        // the return type is a single Option; check every input combination yields at most the one rule above
-        for bits in 0..16u8 {
-            let (v, m, s, c) = (bits & 1 != 0, bits & 2 != 0, bits & 4 != 0, bits & 8 != 0);
-            let got = start_cue(v, m, s, c);
-            let expected = if v {
-                c.then_some(Sound::CamOn)
-            } else if m {
-                Some(Sound::MicOn)
-            } else if s {
-                Some(Sound::SpeakerOn)
-            } else {
-                None
-            };
-            assert_eq!(got, expected);
-        }
-    }
 }

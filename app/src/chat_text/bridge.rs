@@ -16,7 +16,7 @@ use super::doc::{line_at, word_at, Kind, Pos, Selection};
 use super::view::{ChatText, Viewport, PAD};
 use crate::chat_model::ChatLog;
 use crate::emoji::bridge::clip;
-use crate::{ChatLayout, ChatPlaces, DrawnText, HitArea, MainWindow, MarkRect, RowPlace};
+use crate::{ChatLayout, ChatPlaces, DrawnText, HitArea, LinkRect, MainWindow, MarkRect, RowPlace};
 
 /// Until a file card has reported its height.
 const CARD_GUESS: f32 = 72.0;
@@ -153,7 +153,7 @@ pub(crate) fn wire(ui: &MainWindow, log: &ChatLog) {
         let mut state = shared.borrow_mut();
         let heights = heights.borrow();
         let card = |id: &str| heights.get(id).copied().unwrap_or(CARD_GUESS);
-        let laid = state.text.layout(&rows, &Viewport { width, scale, touch }, card);
+        let laid = state.text.layout(&rows, &Viewport { width, scale }, card);
         while state.marks.len() < state.text.geometry.rows.len() {
             state.marks.push(Rc::default());
         }
@@ -204,17 +204,18 @@ fn places(text: &ChatText, marks: &[Rc<VecModel<MarkRect>>], touch: bool, scale:
     // the row rectangle starts at the list padding
     let pad = PAD;
     let mut blocks: Vec<Vec<DrawnText>> = vec![Vec::new(); geometry.rows.len()];
-    let mut links = vec![0; geometry.rows.len()];
+    let mut row_links: Vec<Vec<LinkRect>> = vec![Vec::new(); geometry.rows.len()];
     let mut areas = Vec::with_capacity(text.blocks.len());
-    for ((block, shaped), rect) in text.blocks.iter().zip(&text.shaped).zip(&geometry.blocks) {
-        let link = match block.kind {
-            Kind::Link => {
-                links[block.row] += 1;
-                links[block.row] - 1
+    for (((block, shaped), rect), ranges) in text.blocks.iter().zip(&text.shaped).zip(&geometry.blocks).zip(&text.ranges) {
+        areas.push(HitArea { x: rect.x, y: rect.y, w: rect.w, h: rect.h, row: block.row as i32, link: -1 });
+        // a link inside the text: one area per line it covers, after (so above) the area of the block
+        for (n, &(from, to)) in ranges.iter().enumerate() {
+            for (x, y, w, h) in shaped.layout.selection_rects(from, to) {
+                areas.push(HitArea { x: rect.x + x, y: rect.y + y, w, h, row: block.row as i32, link: n as i32 });
+                let (rx, ry) = (rect.x + x - pad, rect.y + y - geometry.rows[block.row].top); // inside the row
+                row_links[block.row].push(LinkRect { x: rx, y: ry, w, h, link: n as i32 });
             }
-            _ => -1,
-        };
-        areas.push(HitArea { x: rect.x, y: rect.y, w: rect.w, h: rect.h, row: block.row as i32, link });
+        }
         blocks[block.row].extend(shaped.tiles.iter().map(|tile| DrawnText {
             img: tile.image.clone(),
             x: snap(rect.x) - pad,
@@ -222,7 +223,6 @@ fn places(text: &ChatText, marks: &[Rc<VecModel<MarkRect>>], touch: bool, scale:
             w: shaped.width,
             h: tile.height,
             gutter: block.kind == Kind::GutterTime && !touch,
-            link,
         }));
     }
     let rows: Vec<RowPlace> = geometry
@@ -230,7 +230,9 @@ fn places(text: &ChatText, marks: &[Rc<VecModel<MarkRect>>], touch: bool, scale:
         .iter()
         .zip(blocks)
         .zip(marks)
-        .map(|((r, blocks), marks)| RowPlace {
+        .zip(row_links)
+        .map(|(((r, blocks), marks), links)| RowPlace {
+            links: ModelRc::from(Rc::new(VecModel::from(links))),
             marks: ModelRc::from(marks.clone()),
             y: snap(r.top),
             height: r.height,
@@ -246,6 +248,30 @@ fn places(text: &ChatText, marks: &[Rc<VecModel<MarkRect>>], touch: bool, scale:
 mod tests {
     use super::*;
     use crate::chat_text::doc::Block;
+
+    #[test]
+    fn a_link_gets_a_pointer_area_and_a_row_rect_on_top_of_its_block() {
+        if !crate::emoji::render::with(|r| r.has_font()) {
+            return; // no fonts on this machine
+        }
+        let targets: Vec<SharedString> = vec!["https://a.com".into()];
+        let msg = crate::ChatMessage {
+            text: "see https://a.com now".into(),
+            sender: "A".into(),
+            time: "10:00".into(),
+            link_targets: ModelRc::new(VecModel::from(targets)),
+            ..Default::default()
+        };
+        let mut text = ChatText::default();
+        text.layout(&[msg], &Viewport { width: 400.0, scale: 1.0 }, |_| 0.0).expect("lays out");
+        let (places, areas) = places(&text, &[Rc::default()], false, 1.0);
+        let on_link: Vec<_> = areas.iter().filter(|a| a.link == 0).collect();
+        assert_eq!(on_link.len(), 1, "one line");
+        let body = &areas[2]; // sender, time, body
+        assert!(on_link[0].x > body.x && on_link[0].x + on_link[0].w <= body.x + body.w + 0.5);
+        assert!(areas.iter().position(|a| a.link == 0).unwrap() > 2, "after its block, so above it");
+        assert_eq!(places.rows.row_data(0).unwrap().links.row_count(), 1);
+    }
 
     #[test]
     fn a_second_publish_keeps_the_pointer_areas() {

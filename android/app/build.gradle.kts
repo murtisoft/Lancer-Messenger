@@ -1,13 +1,16 @@
-// The Rust part (liblancer.so) is built by `build.sh` with cargo-ndk into src/main/jniLibs;
+// The Rust part (liblancer.so) is built by `build.sh` with cargo-ndk into target/android/jniLibs;
 // Gradle only packages it. Kotlin classes (`Bridge`, later the service) are compiled here.
 plugins {
     id("com.android.application") version "8.5.2"
     id("org.jetbrains.kotlin.android") version "1.9.24"
 }
 
-// `build.sh` passes the app version (2026.N, from VERSION in app/src/view_data.rs) and N as the version code.
+// `build.sh` passes the app version (2026.N, from the root Cargo.toml) and N as the version code.
 val appVersion = (project.findProperty("appVersion") as String?) ?: "2026"
 val appCode = (project.findProperty("appCode") as String?)?.toIntOrNull() ?: 1
+
+// build output goes under the workspace `target/`, not `android/app/build`
+layout.buildDirectory.set(rootProject.file("../target/android/build"))
 
 android {
     namespace = "app.lancer"
@@ -23,6 +26,9 @@ android {
             abiFilters += listOf("arm64-v8a", "x86_64")
         }
     }
+
+    // liblancer.so and libc++_shared.so, put there by `build.sh`
+    sourceSets.getByName("main").jniLibs.setSrcDirs(listOf(rootProject.file("../target/android/jniLibs")))
 
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17

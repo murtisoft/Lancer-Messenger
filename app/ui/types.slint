@@ -34,7 +34,7 @@ export struct ChatMessage {
     // A horizontal rule inside a message (from `--`, `==`, `__` lines) instead of its text.
     is-rule: bool,
     // Ticks on our own messages and file cards: `delivery` is the first tick (sent), `delivery2` the second
-    // (received). Each: 0 not drawn, 1 grey tick, 2 red cross, 3 yellow question mark.
+    // (delivered). Each: 0 not drawn, 1 grey tick, 2 red cross, 3 yellow question mark.
     delivery: int,
     delivery2: int,
     // File transfer card instead of text (is-file); Rust fills these from transfers.rs.
@@ -50,8 +50,7 @@ export struct ChatMessage {
     file-done: bool,      // finished and the file is known: Open / Show in folder
     file-details: string, // group chat file sent to many: one line per person, shown when the card is clicked
     file-preview: image,  // the preview picture of a received file (up to 100 px, natural size); empty = none
-    // Links in `text` (`links.rs`): what is shown and what the OS opens, two lists of the same length.
-    link-texts: [string],
+    // What the OS opens for each link in `text` (`links.rs`), in reading order.
     link-targets: [string],
 }
 
@@ -81,20 +80,15 @@ export struct SelRect {
 export global EmojiBridge {
     in-out property <float> scale: 1;
 
-    // ---- message box (`emoji/line.rs`, `emoji/input.rs`); the line callbacks take text, font size, scale ----
-    pure callback line-image(string, length, color, float) -> image;   // physical pixels, show at image size / scale
-    pure callback line-width(string, length, float) -> length;
-    pure callback line-height(string, length, float) -> length;
-    pure callback caret-x(string, int, length, float) -> length;       // text, byte offset, font size, scale
-    pure callback offset-at(string, length, length, float) -> int;     // text, x, font size, scale -> nearest grapheme boundary
-    pure callback scroll-to-caret(length, length, length, length) -> length;   // scroll, caret x, view width, content width
-    // op: insert (arg = the text), backspace, delete, word-backspace, word-delete, left, right, word-left, word-right, home, end, select-all,
-    // copy, cut, paste (the text clipboard; copy leaves the state as it is).
+    // ---- message box (`emoji/line.rs`, `emoji/input.rs`) ----
+    // op: insert (arg = the text), backspace, delete, word-backspace, word-delete, left, right, word-left, word-right, home, end, select-all, select-word,
+    // copy, cut, paste (the text clipboard; copy leaves the state as it is), undo, redo, reset (forgets the undo history),
+    // commit (arg = the input proxy's text: empty means backspace, else what was typed is inserted).
     // arg "shift" makes the move extend the selection.
     callback edit(EditState, string, string) -> EditState;
 
     // ---- multi-line message box (`emoji/layout.rs`, `emoji/multiline.rs`); `wrap` is the width lines wrap at (0 = never) ----
-    pure callback text-image(string, length, length, color, float) -> image;       // text, wrap, font size, colour, scale
+    pure callback text-tiles(string, length, length, color, float) -> [image];     // 2048px tiles, top to bottom; text, wrap, font size, colour, scale
     pure callback text-width(string, length, length, float) -> length;             // text, wrap, font size, scale
     pure callback text-height(string, length, length, float) -> length;
     pure callback caret-rect(string, int, length, length, float) -> CaretRect;     // text, byte offset, wrap, font size, scale
@@ -154,8 +148,10 @@ export struct DrawnText {
     w: length,
     h: length,
     gutter: bool,   // the time of a stacked row: shown while the row is highlighted
-    link: int,      // index into the row's `link-targets`, -1 = not a link
 }
+
+// A link of a message inside its row (the touch layout has no pointer layer): one per line the link covers.
+export struct LinkRect { x: length, y: length, w: length, h: length, link: int }   // link: index into `link-targets`
 
 // A highlight of selected text, inside its row.
 export struct MarkRect { x: length, y: length, w: length, h: length }
@@ -171,6 +167,7 @@ export struct RowPlace {
     body-y: length,
     blocks: [DrawnText],
     marks: [MarkRect],
+    links: [LinkRect],
 }
 
 export struct ChatPlaces {

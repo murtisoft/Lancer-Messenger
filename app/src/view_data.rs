@@ -3,7 +3,10 @@
 use lancer_core::{group_chats::GroupChat, identity::UserId, model::{Profile, Status}};
 use slint::{Color, Image, Rgba8Pixel, SharedPixelBuffer};
 
-use crate::UserStatus;
+use crate::{
+    i18n::{tr, tr_args},
+    UserStatus,
+};
 
 pub use lancer_core::letter_avatar::initial_for;
 
@@ -31,8 +34,15 @@ pub fn core_status(s: UserStatus) -> Status {
     }
 }
 
-/// App version shown in the window title: year.counter. Bump the counter with every delivered build.
-pub const VERSION: &str = "2026.769";
+/// App version shown in the window title: year.counter. It comes from `[workspace.package] version` in the root
+/// `Cargo.toml` (`year.counter.0`, Cargo needs three parts): the trailing `.0` is cut off here.
+pub const VERSION: &str = {
+    let full = env!("CARGO_PKG_VERSION").as_bytes();
+    match std::str::from_utf8(full.split_at(full.len() - 2).0) {
+        Ok(s) => s,
+        Err(_) => "",
+    }
+};
 
 /// Window title with the total unread count: `Lancer 2026.40`, `(3) Lancer 2026.40`, `(99+) Lancer 2026.40`.
 pub fn window_title(unread: i32) -> String {
@@ -43,12 +53,12 @@ pub fn window_title(unread: i32) -> String {
     }
 }
 
-pub fn status_text(s: Status) -> &'static str {
+pub fn status_text(s: Status) -> String {
     match s {
-        Status::Online => "Online",
-        Status::Busy => "Busy",
-        Status::Away => "Away",
-        Status::Stealth => "Stealth",
+        Status::Online => tr("Online"),
+        Status::Busy => tr("Busy"),
+        Status::Away => tr("Away"),
+        Status::Stealth => tr("Stealth"),
     }
 }
 
@@ -56,8 +66,8 @@ pub fn status_text(s: Status) -> &'static str {
 pub fn typing_label(names: &[String]) -> String {
     match names {
         [] => String::new(),
-        [one] => format!("{one} is typing…"),
-        _ => "Multiple people are typing…".to_string(),
+        [one] => tr_args("{} is typing…", &[one]),
+        _ => tr("Multiple people are typing…"),
     }
 }
 
@@ -67,7 +77,7 @@ pub fn group_chat_detail(g: &GroupChat, me: &UserId, name_of: impl Fn(&UserId) -
     let mut names: Vec<String> = g.members.iter().filter(|m| *m != me).map(|m| name_of(m)).collect();
     names.sort_by_key(|n| n.to_lowercase());
     if g.members.contains(me) {
-        names.push("You".into());
+        names.push(tr("You"));
     }
     names.join(", ")
 }

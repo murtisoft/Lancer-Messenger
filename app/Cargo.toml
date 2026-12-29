@@ -25,6 +25,8 @@ fontdue = "0.9"
 # colour emoji (9.13): fontconfig off (no system library needed)
 cosmic-text = { version = "0.14", default-features = false, features = ["std", "swash"] }
 unicode-segmentation = "1"
+# system language, for the "System default" interface language (20.6)
+sys-locale = "0.3"
 emojis = "0.6"
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp"] }
 tokio.workspace = true
@@ -44,11 +46,21 @@ resvg = { version = "0.45", default-features = false }
 slint = { version = "1", features = ["unstable-winit-030"] }
 tray-icon = "0.21"
 global-hotkey = "0.7"
-notify-rust = "4"
 arboard = "3.6"
+# clipboard change notifications (no polling): Windows and X11
+clipboard-master = "3.1"
 # open files, folders and addresses with the OS default (ShellExecuteW on Windows, `open` on macOS, xdg-open on Linux)
 open = "5"
 rfd = { version = "0.15", default-features = false, features = ["xdg-portal", "tokio"] }
+
+[target.'cfg(windows)'.dependencies]
+# autostart entry in the registry
+winreg = "0.55"
+# toasts with a click callback
+tauri-winrt-notification = "0.7.2"
+
+[target.'cfg(not(any(windows, target_os = "android")))'.dependencies]
+notify-rust = "4"
 
 [target.'cfg(target_os = "linux")'.dependencies]
 gtk = "0.18"

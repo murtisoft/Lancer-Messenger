@@ -1,13 +1,20 @@
+import { Tr } from "tr.slint";
 import { Theme } from "theme.slint";
 import { ChatRow, ListEntry, UserStatus } from "types.slint";
 import { Avatar } from "avatar.slint";
-import { IconButton, Scrollbar } from "controls.slint";
+import { IconButton, KeyFocus, Scrollbar } from "controls.slint";
 import { Icons } from "icons.slint";
 
 component ChatRowItem inherits Rectangle {
     in property <ChatRow> item;
     in property <bool> selected;
     callback clicked();
+    callback focused();   // by Tab: the list scrolls it into view
+
+    accessible-role: button;
+    accessible-label: root.item.name;
+    accessible-description: root.item.unread > 0 ? root.item.detail + " (" + root.item.unread + ")" : root.item.detail;
+    accessible-action-default => { root.clicked(); }
 
     height: Theme.row-height;
     border-radius: Theme.radius-md;
@@ -48,11 +55,11 @@ component ChatRowItem inherits Rectangle {
         if root.item.unread > 0: VerticalLayout {
             alignment: center;
             Rectangle {
-                width: 22px;
+                width: max(22px, count.preferred-width + 10px);   // a pill for large counts
                 height: 22px;
                 border-radius: Theme.radius-round;
                 background: Theme.unread-badge;
-                Text {
+                count := Text {
                     text: root.item.unread;
                     color: Theme.text-on-accent;
                     font-size: Theme.font-xs;
@@ -64,6 +71,7 @@ component ChatRowItem inherits Rectangle {
         }
     }
 
+    KeyFocus { report-focus: false; border-radius: root.border-radius; activate => { root.clicked(); } focus-gained => { root.focused(); } }
     touch := TouchArea {
         clicked => { root.clicked(); }
     }
@@ -72,6 +80,11 @@ component ChatRowItem inherits Rectangle {
 component CategoryHeader inherits Rectangle {
     in property <ListEntry> entry;
     callback toggled();
+    callback focused();
+
+    accessible-role: button;
+    accessible-label: root.entry.header + " (" + root.entry.count + ")";
+    accessible-action-default => { root.toggled(); }
 
     height: (Theme.touch ? Theme.row-height : Theme.category-height);   // a full row on touch screens
     border-radius: Theme.radius-sm;
@@ -82,13 +95,25 @@ component CategoryHeader inherits Rectangle {
         padding-right: Theme.space-sm;
         spacing: Theme.space-xs;
         alignment: start;
-        Text {
-            text: root.entry.collapsed ? Icons.glyph-collapsed : Icons.glyph-expanded;
-            color: Theme.text-muted;
-            font-size: Theme.font-xs;
-            vertical-alignment: center;
+        // double size and raised, like the dropdown arrows; in a Rectangle because a layout owns `y`
+        Rectangle {
+            width: 20px;
+            Text {
+                x: 0;
+                // its own line height (taller than the row: a shorter box draws nothing), raised as the glyph sits low
+                y: Theme.snap((parent.height - self.height) / 2 - 0.2 * Theme.font-xs);
+                width: parent.width;
+                height: self.preferred-height;
+                horizontal-alignment: center;
+                vertical-alignment: center;
+                text: root.entry.collapsed ? Icons.glyph-collapsed : Icons.glyph-expanded;
+                color: Theme.text-muted;
+                font-size: 2 * Theme.font-xs;
+            }
         }
         Text {
+            // `alignment: start` gives the preferred width, so a long name is capped to leave the count room
+            width: min(self.preferred-width, root.width - 64px);
             text: root.entry.header.to-uppercase();
             color: Theme.text-muted;
             font-size: Theme.font-xs;
@@ -104,8 +129,129 @@ component CategoryHeader inherits Rectangle {
         }
     }
 
+    KeyFocus { report-focus: false; border-radius: root.border-radius; activate => { root.toggled(); } focus-gained => { root.focused(); } }
     touch := TouchArea {
         clicked => { root.toggled(); }
+    }
+}
+
+// Own status panel: avatar, name and status, the mic / speaker / camera toggles and settings. In the
+// narrow layout it sits at the bottom of every screen, with the back button on its left.
+export component StatusPanel inherits Rectangle {
+    in property <string> my-name;
+    in property <string> my-initial;
+    in property <color> my-tint: Theme.accent;
+    in property <image> my-avatar;
+    in property <UserStatus> my-status: UserStatus.online;
+    in property <bool> settings-open: false;
+    in property <bool> call-active: false;
+    in property <bool> android: false;
+    in property <bool> testing: false;
+    in property <bool> show-back: false;
+    in-out property <bool> mic-off: false;
+    in-out property <bool> speaker-off: false;
+    in-out property <bool> camera-off: false;
+    callback mic-off-changed(bool);
+    callback speaker-off-changed(bool);
+    callback camera-off-changed(bool);
+    callback open-settings();
+    callback back();
+
+    property <int> mic-state: Icons.toggle-state(root.mic-off, root.call-active, root.settings-open, root.testing);
+    property <int> speaker-state: Icons.toggle-state(root.speaker-off, root.call-active, root.settings-open, root.testing);
+    property <int> camera-state: Icons.toggle-state(root.camera-off, root.call-active, root.settings-open, root.testing);
+
+    // the 44 px touch buttons need 60 px with the padding
+    height: Theme.touch ? 60px : 56px;
+    background: Theme.bg-rail;
+
+    HorizontalLayout {
+        padding: Theme.space-sm;
+        spacing: Theme.space-sm;
+        // narrow only: the way back to the list, left of the avatar
+        if root.show-back: Rectangle {
+            width: Theme.touch ? 44px : 36px;
+            Text { x: 0; y: 0; width: parent.width; height: parent.height; text: "←"; color: Theme.text-primary; font-size: Theme.font-lg; horizontal-alignment: center; vertical-alignment: center; }
+            accessible-role: button;
+            accessible-label: Tr.t("Back", @tr("Back"));
+            accessible-action-default => { root.back(); }
+            KeyFocus { border-radius: Theme.radius-md; activate => { root.back(); } }
+            back-touch := TouchArea { clicked => { root.back(); } }
+        }
+        VerticalLayout {
+            alignment: center;
+            Avatar {
+                initial: root.my-initial;
+                tint: root.my-tint;
+                picture: root.my-avatar;
+                size: Theme.avatar-md;
+                show-status: true;
+                status: root.my-status;
+                ring: Theme.bg-rail;
+            }
+        }
+        VerticalLayout {
+            horizontal-stretch: 1;
+            alignment: center;
+            Text { text: root.my-name; color: Theme.text-primary; font-size: Theme.font-sm; font-weight: 700; overflow: elide; }
+            Text { text: Theme.status-text(root.my-status); color: Theme.text-muted; font-size: Theme.font-xs; }
+        }
+        // microphone, speaker, camera (toggles) and settings
+        VerticalLayout {
+            alignment: center;
+            HorizontalLayout {
+                spacing: 2px;
+                IconButton {
+                    accessible-label: Tr.t("Microphone", @tr("Microphone"));
+                    accessible-checkable: true;
+                    accessible-checked: root.mic-state == 0;
+                    icon: root.mic-state == 2 ? Icons.mic-disabled : root.mic-state == 1 ? Icons.mic-off : Icons.mic-on;
+                    raw: true;
+                    enabled: root.mic-state != 2;
+                    clicked => {
+                        if (Icons.toggle-next(root.mic-off, root.call-active, root.settings-open, root.testing) != root.mic-off) {
+                            root.mic-off = !root.mic-off;
+                            root.mic-off-changed(root.mic-off);
+                        }
+                    }
+                }
+                IconButton {
+                    accessible-label: Tr.t("Speaker", @tr("Speaker"));
+                    accessible-checkable: true;
+                    accessible-checked: root.speaker-state == 0;
+                    icon: root.speaker-state == 2 ? Icons.speaker-disabled : root.speaker-state == 1 ? Icons.speaker-off : Icons.speaker-on;
+                    raw: true;
+                    enabled: root.speaker-state != 2;
+                    clicked => {
+                        if (Icons.toggle-next(root.speaker-off, root.call-active, root.settings-open, root.testing) != root.speaker-off) {
+                            root.speaker-off = !root.speaker-off;
+                            root.speaker-off-changed(root.speaker-off);
+                        }
+                    }
+                }
+                if !root.android : IconButton {
+                    accessible-label: Tr.t("Camera", @tr("Camera"));
+                    accessible-checkable: true;
+                    accessible-checked: root.camera-state == 0;
+                    icon: root.camera-state == 2 ? Icons.camera-disabled : root.camera-state == 1 ? Icons.camera-off : Icons.camera-on;
+                    raw: true;
+                    enabled: root.camera-state != 2;
+                    clicked => {
+                        if (Icons.toggle-next(root.camera-off, root.call-active, root.settings-open, root.testing) != root.camera-off) {
+                            root.camera-off = !root.camera-off;
+                            root.camera-off-changed(root.camera-off);
+                        }
+                    }
+                }
+                IconButton {
+                    accessible-label: Tr.t("Settings", @tr("Settings"));
+                    icon: Icons.settings;
+                    raw: true;
+                    active: root.settings-open;
+                    clicked => { root.open-settings(); }
+                }
+            }
+        }
     }
 }
 
@@ -131,11 +277,7 @@ export component Sidebar inherits Rectangle {
     callback speaker-off-changed(bool);
     callback camera-off-changed(bool);
     callback open-settings();
-    // 0 on, 1 off, 2 disabled (nothing to use them for): `toggle.rs`
-    property <int> mic-state: Icons.toggle-state(root.mic-off, root.call-active, root.settings-open, root.testing);
-    property <int> speaker-state: Icons.toggle-state(root.speaker-off, root.call-active, root.settings-open, root.testing);
-    property <int> camera-state: Icons.toggle-state(root.camera-off, root.call-active, root.settings-open, root.testing);
-
+    in property <bool> show-panel: true;   // false: the narrow layout draws the panel itself
     // own status panel height: the 44 px touch buttons need 60 px with the padding
     property <length> panel-h: Theme.touch ? 60px : 56px;
 
@@ -150,8 +292,10 @@ export component Sidebar inherits Rectangle {
         Text {
             x: Theme.space-lg;
             y: 0;
+            width: parent.width - self.x - (Theme.touch ? 44px : 28px) - 2 * Theme.space-md;   // up to the "+"
             height: parent.height;
-            text: "Local Network";
+            overflow: elide;
+            text: Tr.t("Local Network", @tr("Local Network"));
             color: Theme.text-primary;
             font-size: Theme.font-lg;
             font-weight: 700;
@@ -166,6 +310,10 @@ export component Sidebar inherits Rectangle {
             border-radius: Theme.radius-md;
             background: add-touch.has-hover ? Theme.bg-hover : transparent;
             Text { text: "+"; color: Theme.text-primary; font-size: Theme.font-lg; font-weight: 700; horizontal-alignment: center; vertical-alignment: center; }
+            accessible-role: button;
+            accessible-label: Tr.t("New group chat", @tr("New group chat"));
+            accessible-action-default => { root.new-group-chat(); }
+            KeyFocus { report-focus: false; border-radius: parent.border-radius; activate => { root.new-group-chat(); } }
             add-touch := TouchArea { clicked => { root.new-group-chat(); } }
         }
         Rectangle {
@@ -181,7 +329,7 @@ export component Sidebar inherits Rectangle {
         y: Theme.header-height + Theme.space-sm;
         width: parent.width - 12px - 2 * Theme.space-sm;
         height: Theme.row-height;
-        text: "No one is online right now.";
+        text: Tr.t("No one is online right now.", @tr("No one is online right now."));
         color: Theme.text-muted;
         font-size: Theme.font-md;
         wrap: word-wrap;
@@ -193,18 +341,22 @@ export component Sidebar inherits Rectangle {
         x: 0;
         y: Theme.header-height;
         width: parent.width - 12px;     // the scrollbar sits in the rest
-        height: parent.height - Theme.header-height - root.panel-h;
+        height: parent.height - Theme.header-height - (root.show-panel ? root.panel-h : 0px);
         viewport-height: list.preferred-height;
         list := VerticalLayout {
             padding: Theme.space-sm;
             spacing: 2px;
-            for e[i] in root.entries: Rectangle {
+            for e[i] in root.entries: slot := Rectangle {
+                function reveal() {
+                    list-flick.viewport-y = min(0px, max(-slot.y, min(list-flick.viewport-y, list-flick.height - slot.y - slot.height)));
+                }
                 height: e.is-header ? (Theme.touch ? Theme.row-height : Theme.category-height) : Theme.row-height;
                 if e.is-header: CategoryHeader {
                     width: parent.width;
                     height: parent.height;
                     entry: e;
                     toggled => { root.category-toggled(e.key); }
+                    focused => { slot.reveal(); }
                 }
                 if !e.is-header: ChatRowItem {
                     width: parent.width;
@@ -215,6 +367,7 @@ export component Sidebar inherits Rectangle {
                         root.selected = i;
                         root.chat-selected(i);
                     }
+                    focused => { slot.reveal(); }
                 }
             }
         }
@@ -230,80 +383,26 @@ export component Sidebar inherits Rectangle {
         offset <=> list-flick.viewport-y;
     }
 
-    // own status panel
-    Rectangle {
+    // own status panel (narrow: `main.slint` draws one for every screen instead)
+    if root.show-panel: StatusPanel {
         x: 0;
         y: parent.height - self.height;
         width: parent.width;
-        height: root.panel-h;
-        background: Theme.bg-rail;
-        HorizontalLayout {
-            padding: Theme.space-sm;
-            spacing: Theme.space-sm;
-            VerticalLayout {
-                alignment: center;
-                Avatar {
-                    initial: root.my-initial;
-                    tint: root.my-tint;
-                    picture: root.my-avatar;
-                    size: Theme.avatar-md;
-                    show-status: true;
-                    status: root.my-status;
-                    ring: Theme.bg-rail;
-                }
-            }
-            VerticalLayout {
-                horizontal-stretch: 1;
-                alignment: center;
-                Text { text: root.my-name; color: Theme.text-primary; font-size: Theme.font-sm; font-weight: 700; overflow: elide; }
-                Text { text: Theme.status-text(root.my-status); color: Theme.text-muted; font-size: Theme.font-xs; }
-            }
-            // microphone, speaker, camera (toggles) and settings
-            VerticalLayout {
-                alignment: center;
-                HorizontalLayout {
-                    spacing: 2px;
-                    IconButton {
-                        icon: root.mic-state == 2 ? Icons.mic-disabled : root.mic-state == 1 ? Icons.mic-off : Icons.mic-on;
-                        raw: true;
-                        enabled: root.mic-state != 2;
-                        clicked => {
-                            if (Icons.toggle-next(root.mic-off, root.call-active, root.settings-open, root.testing) != root.mic-off) {
-                                root.mic-off = !root.mic-off;
-                                root.mic-off-changed(root.mic-off);
-                            }
-                        }
-                    }
-                    IconButton {
-                        icon: root.speaker-state == 2 ? Icons.speaker-disabled : root.speaker-state == 1 ? Icons.speaker-off : Icons.speaker-on;
-                        raw: true;
-                        enabled: root.speaker-state != 2;
-                        clicked => {
-                            if (Icons.toggle-next(root.speaker-off, root.call-active, root.settings-open, root.testing) != root.speaker-off) {
-                                root.speaker-off = !root.speaker-off;
-                                root.speaker-off-changed(root.speaker-off);
-                            }
-                        }
-                    }
-                    if !root.android : IconButton {
-                        icon: root.camera-state == 2 ? Icons.camera-disabled : root.camera-state == 1 ? Icons.camera-off : Icons.camera-on;
-                        raw: true;
-                        enabled: root.camera-state != 2;
-                        clicked => {
-                            if (Icons.toggle-next(root.camera-off, root.call-active, root.settings-open, root.testing) != root.camera-off) {
-                                root.camera-off = !root.camera-off;
-                                root.camera-off-changed(root.camera-off);
-                            }
-                        }
-                    }
-                    IconButton {
-                        icon: Icons.settings;
-                        raw: true;
-                        active: root.settings-open;
-                        clicked => { root.open-settings(); }
-                    }
-                }
-            }
-        }
+        my-name: root.my-name;
+        my-initial: root.my-initial;
+        my-tint: root.my-tint;
+        my-avatar: root.my-avatar;
+        my-status: root.my-status;
+        settings-open: root.settings-open;
+        call-active: root.call-active;
+        android: root.android;
+        testing: root.testing;
+        mic-off <=> root.mic-off;
+        speaker-off <=> root.speaker-off;
+        camera-off <=> root.camera-off;
+        mic-off-changed(v) => { root.mic-off-changed(v); }
+        speaker-off-changed(v) => { root.speaker-off-changed(v); }
+        camera-off-changed(v) => { root.camera-off-changed(v); }
+        open-settings => { root.open-settings(); }
     }
 }

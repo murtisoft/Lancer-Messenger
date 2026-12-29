@@ -4,17 +4,15 @@
 
 use image::{Rgba, RgbaImage};
 
-/// The theme accent (`Theme.accent`), the colour the "on" tint leans towards.
-const ACCENT: [u8; 3] = [0x58, 0x65, 0xf2];
 const SLASH_RED: [u8; 3] = [0xed, 0x42, 0x45];
 
-/// Tint the colours towards the accent's hue by `amount` (0 = unchanged, 1 = the full shift) without
+/// Tint the colours towards the hue of `accent` (the theme's accent colour) by `amount` (0 = unchanged, 1 = the full shift) without
 /// changing how bright they are: every pixel moves by the accent's offset from the grey of its own
 /// luma, an offset with zero luma, so the icon gets bluer but not darker. Alpha stays as it is.
-pub fn lightly_blue(img: &mut RgbaImage, amount: f32) {
+pub fn lightly_blue(img: &mut RgbaImage, accent: [u8; 3], amount: f32) {
     let amount = amount.clamp(0.0, 1.0);
-    let luma = 0.299 * ACCENT[0] as f32 + 0.587 * ACCENT[1] as f32 + 0.114 * ACCENT[2] as f32;
-    let shift = [ACCENT[0] as f32 - luma, ACCENT[1] as f32 - luma, ACCENT[2] as f32 - luma];
+    let luma = 0.299 * accent[0] as f32 + 0.587 * accent[1] as f32 + 0.114 * accent[2] as f32;
+    let shift = [accent[0] as f32 - luma, accent[1] as f32 - luma, accent[2] as f32 - luma];
     for p in img.pixels_mut() {
         for c in 0..3 {
             p.0[c] = (p.0[c] as f32 + shift[c] * amount).round().clamp(0.0, 255.0) as u8;
@@ -76,6 +74,8 @@ fn over_straight(p: &mut Rgba<u8>, rgb: [u8; 3], cover: f32) {
 mod tests {
     use super::*;
 
+    const ACCENT: [u8; 3] = [0x58, 0x65, 0xf2];
+
     fn solid_square(n: u32) -> RgbaImage {
         RgbaImage::from_pixel(n, n, Rgba([200, 100, 50, 255]))
     }
@@ -83,7 +83,7 @@ mod tests {
     #[test]
     fn blue_tint_keeps_alpha_and_moves_towards_accent() {
         let mut img = RgbaImage::from_pixel(2, 2, Rgba([200, 100, 50, 128]));
-        lightly_blue(&mut img, 0.35);
+        lightly_blue(&mut img, ACCENT, 0.35);
         let p = img.get_pixel(0, 0);
         assert_eq!(p.0[3], 128);
         assert!(p.0[0] < 200 && p.0[2] > 50);
@@ -94,7 +94,7 @@ mod tests {
         let luma = |p: &Rgba<u8>| 0.299 * p.0[0] as f32 + 0.587 * p.0[1] as f32 + 0.114 * p.0[2] as f32;
         let mut img = solid_square(1);
         let before = luma(img.get_pixel(0, 0));
-        lightly_blue(&mut img, 0.35);
+        lightly_blue(&mut img, ACCENT, 0.35);
         assert!((luma(img.get_pixel(0, 0)) - before).abs() < 1.5);
     }
 
@@ -121,6 +121,6 @@ mod tests {
     fn tiny_images_do_not_panic() {
         let mut img = RgbaImage::new(1, 1);
         grey_with_red_slash(&mut img, 0.8);
-        lightly_blue(&mut img, 0.35);
+        lightly_blue(&mut img, ACCENT, 0.35);
     }
 }

@@ -14,12 +14,14 @@ use std::{
 use slint::ComponentHandle;
 
 use crate::{
+    i18n::{tr, tr_args},
     keybinds::{Action, Chord, Keybinds},
     mic_ui::Activation,
     App, MainWindow, Pane,
 };
 
 /// Why a bound action has no global key.
+#[cfg_attr(target_os = "android", allow(dead_code))] // desktop only
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Problem {
     /// The same combination is bound to another action that was registered first.
@@ -148,6 +150,16 @@ mod imp {
             "Space" => Some(Space),
             "Enter" => Some(Enter),
             "Tab" => Some(Tab),
+            "Up" => Some(ArrowUp),
+            "Down" => Some(ArrowDown),
+            "Left" => Some(ArrowLeft),
+            "Right" => Some(ArrowRight),
+            "Home" => Some(Home),
+            "End" => Some(End),
+            "PageUp" => Some(PageUp),
+            "PageDown" => Some(PageDown),
+            "Insert" => Some(Insert),
+            "Delete" => Some(Delete),
             _ => key.strip_prefix('F').and_then(|n| n.parse::<usize>().ok()).filter(|n| (1..=24).contains(n)).map(|n| FKEYS[n - 1]),
         }
     }
@@ -218,13 +230,47 @@ fn apply_gate(ui: &MainWindow, app: &Rc<RefCell<App>>) {
     ui.set_mic_ptt_down(a.ptt.is_down());
 }
 
+/// How long the microphone stays open after the talk key goes up, so that the last syllable is not cut off.
+const RELEASE_DELAY: Duration = Duration::from_millis(200);
+
+/// The talk key went down (open at once) or up (close after `RELEASE_DELAY`, unless it is pressed again).
+fn talk(ui: &MainWindow, app: &Rc<RefCell<App>>, tail: &slint::Timer, down: bool) {
+    if down {
+        tail.stop();
+        app.borrow_mut().ptt.key(true);
+        apply_gate(ui, app);
+        return;
+    }
+    let (weak, app) = (ui.as_weak(), app.clone());
+    tail.start(slint::TimerMode::SingleShot, RELEASE_DELAY, move || {
+        app.borrow_mut().ptt.release();
+        if let Some(ui) = weak.upgrade() {
+            apply_gate(&ui, &app);
+        }
+    });
+}
+
+/// Whether our window has the keyboard. Android has no window-handled talk key worth releasing: `true`.
+fn has_focus(ui: &MainWindow) -> bool {
+    #[cfg(not(target_os = "android"))]
+    {
+        use slint::winit_030::WinitWindowAccessor;
+        ui.window().with_winit_window(|w| w.has_focus()).unwrap_or(true)
+    }
+    #[cfg(target_os = "android")]
+    {
+        let _ = ui;
+        true
+    }
+}
+
 /// The short sentence under the key row for a problem.
 pub fn note(problem: &Problem) -> String {
     match problem {
-        Problem::Duplicate(other) => format!("Already used by {}.", other.label()),
-        Problem::Unsupported => "This key can't be used as a global shortcut.".to_string(),
-        Problem::Refused(_) => "Another program is using this key.".to_string(),
-        Problem::Unavailable => "Global shortcuts aren't available here.".to_string(),
+        Problem::Duplicate(other) => tr_args("Already used by {}.", &[&tr(other.label())]),
+        Problem::Unsupported => tr("This key can't be used as a global shortcut."),
+        Problem::Refused(_) => tr("Another program is using this key."),
+        Problem::Unavailable => tr("Global shortcuts aren't available here."),
     }
 }
 
@@ -254,13 +300,22 @@ pub(crate) fn wire(ui: &MainWindow, app: &Rc<RefCell<App>>) -> slint::Timer {
         move |id, text| {
             let (Some(action), Some(ui)) = (Action::from_id(&id), weak.upgrade()) else { return };
             let mut a = app.borrow_mut();
-            a.keys.set(action, &text);
+            let accepted = a.keys.set(action, &text);
             show_key(&ui, action, &a.keys); // the canonical spelling (`Ctrl+Z` becomes `Ctrl + Z`)
             a.persist();
             if live.get() {
                 report(&ui, &failing, &hotkeys.borrow_mut().apply(&a.keys));
             }
             drop(a);
+            // an unusable key is refused silently: the note below would not help
+            if !accepted && Chord::parse(&text).is_some() {
+                let note = tr("Use Ctrl, Alt or Meta with this key, or a function key.").into();
+                match action {
+                    Action::Mic => ui.set_key_mic_note(note),
+                    Action::Speaker => ui.set_key_speaker_note(note),
+                    Action::Camera => ui.set_key_camera_note(note),
+                }
+            }
             apply_gate(&ui, &app); // clearing the talk key opens the gate
         }
     });
@@ -295,18 +350,20 @@ pub(crate) fn wire(ui: &MainWindow, app: &Rc<RefCell<App>>) -> slint::Timer {
         }
     });
 
+    let tail = Rc::new(slint::Timer::default()); // the pending release of the talk key
+
     // In-window fallback: a key that has a binding but no global key still works while the window
     // has focus (and only while the global keys would be registered).
     ui.on_window_key({
         let (app, live, failing, window_ptt, weak) = (app.clone(), live.clone(), failing.clone(), window_ptt.clone(), ui.as_weak());
+        let tail = tail.clone();
         move |text| {
             let (true, Some(chord), Some(ui)) = (live.get(), Chord::parse(&text), weak.upgrade()) else { return false };
             let hit = failing.borrow().iter().copied().find(|&a| app.borrow().keys.chord(a).as_ref() == Some(&chord));
             match hit {
                 Some(Action::Mic) if app.borrow().ptt.mode() == Activation::PushToTalk => {
                     window_ptt.set(true);
-                    let _ = app.borrow_mut().ptt.key(true);
-                    apply_gate(&ui, &app);
+                    talk(&ui, &app, &tail, true);
                     true
                 }
                 Some(action) => {
@@ -321,6 +378,7 @@ pub(crate) fn wire(ui: &MainWindow, app: &Rc<RefCell<App>>) -> slint::Timer {
     // The talk key held through the window handler ends when its key or one of its modifiers goes up.
     ui.on_window_key_released({
         let (app, window_ptt, weak) = (app.clone(), window_ptt.clone(), ui.as_weak());
+        let tail = tail.clone();
         move |name| {
             let (true, Some(ui)) = (window_ptt.get(), weak.upgrade()) else { return };
             let part_of_chord = app.borrow().keys.chord(Action::Mic).is_some_and(|c| {
@@ -328,8 +386,7 @@ pub(crate) fn wire(ui: &MainWindow, app: &Rc<RefCell<App>>) -> slint::Timer {
             });
             if part_of_chord {
                 window_ptt.set(false);
-                let _ = app.borrow_mut().ptt.release();
-                apply_gate(&ui, &app);
+                talk(&ui, &app, &tail, false);
             }
         }
     });
@@ -347,15 +404,20 @@ pub(crate) fn wire(ui: &MainWindow, app: &Rc<RefCell<App>>) -> slint::Timer {
                 hotkeys.borrow_mut().release();
                 failing.borrow_mut().clear();
                 window_ptt.set(false);
-                let _ = app.borrow_mut().ptt.release(); // nothing is listening any more: the talk key is up
+                app.borrow_mut().ptt.release(); // nothing is listening any more: the talk key is up
                 apply_gate(&ui, &app);
             }
+        }
+        // a key held through the window handler: its release never arrives once the focus is gone
+        if window_ptt.get() && !has_focus(&ui) {
+            window_ptt.set(false);
+            app.borrow_mut().ptt.release();
+            apply_gate(&ui, &app);
         }
         let events = hotkeys.borrow().poll();
         for (action, down) in events {
             if action == Action::Mic && app.borrow().ptt.mode() == Activation::PushToTalk {
-                let _ = app.borrow_mut().ptt.key(down); // the talk key: held = open
-                apply_gate(&ui, &app);
+                talk(&ui, &app, &tail, down); // the talk key: held = open
             } else if down {
                 toggle(&ui, action);
             }

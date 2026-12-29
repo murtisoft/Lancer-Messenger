@@ -48,8 +48,12 @@ fn files_of(dir: &Path, id: &UserId) -> Vec<PathBuf> {
         .collect()
 }
 
-/// The same file name, ignoring case (on Windows `Amy_x.webp` and `amy_x.webp` are one file).
+/// Whether two paths in one folder are the same file: Windows and macOS ignore case (`Amy_x.webp` is
+/// `amy_x.webp`), Linux and Android do not.
 fn same_file_name(a: &Path, b: &Path) -> bool {
+    if !cfg!(any(windows, target_os = "macos")) {
+        return a.file_name() == b.file_name();
+    }
     let lower = |p: &Path| p.file_name().map(|n| n.to_string_lossy().to_lowercase());
     lower(a) == lower(b)
 }

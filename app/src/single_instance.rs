@@ -42,6 +42,7 @@ fn port_file(dir: &Path) -> PathBuf {
 
 /// First instance: listen on a loopback port (written to `lancer.port`) and call `on_show` from
 /// a background thread whenever another instance asks us to show the window.
+#[cfg_attr(target_os = "android", allow(dead_code))] // desktop only
 pub fn serve(dir: &Path, on_show: impl Fn() + Send + 'static) -> io::Result<()> {
     let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?;
     std::fs::write(port_file(dir), listener.local_addr()?.port().to_string())?;

@@ -14,8 +14,8 @@ pub mod button {
     pub const NUDGE: &str = "🛎";
     pub const CALL_VOICE: &str = "📞";
     pub const CALL_VIDEO: &str = "📺";
-    pub const ATTACH: &str = "📄️";
-    pub const DRAWER: &str = "🤪️";
+    pub const ATTACH: &str = "📄";
+    pub const DRAWER: &str = "🤪";
     /// Marks the start point of middle-click autoscroll in the chat log.
     pub const AUTOSCROLL: &str = "↕️";
 }
@@ -37,7 +37,6 @@ pub mod category {
 /// Message delivery marks in the chat log.
 pub mod status {
     pub const DELIVERED: &str = "✓";
-    pub const READ: &str = "✓✓";
     pub const FAILED: &str = "✗";
     pub const UNKNOWN: &str = "?";
 }
@@ -51,18 +50,6 @@ pub mod symbol {
     pub const EXPANDED: &str = "▾";
     pub const COLLAPSED: &str = "▸";
 }
-
-/// The small built-in emoji grid shown when the system has no emoji font for the full picker.
-pub const QUICK: [&str; 64] = [
-    "😀", "😁", "😂", "🤣", "😊", "😍", "😘", "😎",
-    "🤔", "😅", "😢", "😭", "😡", "😴", "🤗", "🙄",
-    "😉", "🙂", "😇", "🥰", "😋", "😜", "🤩", "😏",
-    "😬", "😱", "🥳", "😮", "😐", "😑", "😌", "😔",
-    "👍", "👎", "👏", "🙌", "🙏", "💪", "👋", "🤝",
-    "💙", "💚", "💛", "💜", "💯", "🔥", "✨", "🎉",
-    "☕", "🍕", "🍔", "🍺", "🎂", "🎵", "🚀", "🌈",
-    "🐶", "🐱", "🌞", "🌙", "⚽", "🎮", "💻", "📞",
-];
 
 /// Everything else.
 pub mod misc {
@@ -79,16 +66,5 @@ mod tests {
     fn the_attach_button_shows_the_page_icon() {
         assert!(button::ATTACH.starts_with('\u{1F4C4}'));
         assert!(!button::ATTACH.contains('\u{1F4CE}'), "no paperclip");
-    }
-
-    #[test]
-    fn quick_emoji_are_single_clusters_without_duplicates() {
-        for e in QUICK {
-            assert!(super::super::segment::is_emoji_cluster(e), "{e} is not one emoji");
-        }
-        let mut sorted = QUICK.to_vec();
-        sorted.sort_unstable();
-        sorted.dedup();
-        assert_eq!(sorted.len(), QUICK.len());
     }
 }

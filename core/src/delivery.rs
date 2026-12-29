@@ -1,6 +1,6 @@
 //! Delivery state of a message we sent, shown as ticks next to it.
 //!
-//! `Sent`: written to the peer's connection. `Received`: the peer acked it. `Failed`: it cannot be
+//! `Sent`: written to the peer's connection. `Delivered`: the peer acked it. `Failed`: it cannot be
 //! delivered (offline group member, refused). `Unknown`: queued for an offline direct peer, or no
 //! ack after [`ACK_TIMEOUT`].
 
@@ -14,13 +14,13 @@ pub const ACK_TIMEOUT: Duration = Duration::from_secs(10);
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Delivery {
     Sent,
-    Received,
+    Delivered,
     Failed,
     Unknown,
 }
 
 /// One tick of a message's pair of ticks (12.5): the first tick is "sent" (it left this computer), the
-/// second "received" (the peer acked it). Not a read receipt: whether it was read never matters.
+/// second "delivered" (the peer acked it). Not a read receipt: whether it was read never matters.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Tick {
     /// Nothing known yet: not drawn.
@@ -34,40 +34,42 @@ pub enum Tick {
     Question,
 }
 
+// Shared by text messages and file OFFERS. On a file card both ticks are about the offer only, never the
+// transfer of the file itself: `delivered` = the offer arrived. Do not merge ticks with transfer status.
 /// Both ticks of one message, updated by every `Delivery` report (also late ones: a late ack turns a
-/// question mark or a cross into a grey tick; `Received` is final and never taken back).
+/// question mark or a cross into a grey tick; `Delivered` is final and never taken back).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Ticks {
     pub sent: Tick,
-    pub received: Tick,
+    pub delivered: Tick,
 }
 
 impl Ticks {
     pub fn apply(self, report: Delivery) -> Ticks {
         let was_sent = self.sent == Tick::Ok;
-        let got_it = self.received == Tick::Ok;
+        let got_it = self.delivered == Tick::Ok;
         match report {
             // (sent again after a failure: the second tick starts over)
-            Delivery::Sent => Ticks { sent: Tick::Ok, received: if got_it { Tick::Ok } else { Tick::Pending } },
-            Delivery::Received => Ticks { sent: Tick::Ok, received: Tick::Ok },
-            Delivery::Failed if was_sent => Ticks { sent: Tick::Ok, received: if got_it { Tick::Ok } else { Tick::Cross } },
-            Delivery::Failed => Ticks { sent: Tick::Cross, received: Tick::Pending },
+            Delivery::Sent => Ticks { sent: Tick::Ok, delivered: if got_it { Tick::Ok } else { Tick::Pending } },
+            Delivery::Delivered => Ticks { sent: Tick::Ok, delivered: Tick::Ok },
+            Delivery::Failed if was_sent => Ticks { sent: Tick::Ok, delivered: if got_it { Tick::Ok } else { Tick::Cross } },
+            Delivery::Failed => Ticks { sent: Tick::Cross, delivered: Tick::Pending },
             Delivery::Unknown if was_sent => {
-                let received = match self.received {
+                let delivered = match self.delivered {
                     Tick::Ok => Tick::Ok,
                     Tick::Cross => Tick::Cross, // a known failure stays known until a new attempt
                     _ => Tick::Question,
                 };
-                Ticks { sent: Tick::Ok, received }
+                Ticks { sent: Tick::Ok, delivered }
             }
             // not sent yet (queued for an offline peer)
-            Delivery::Unknown => Ticks { sent: Tick::Question, received: Tick::Pending },
+            Delivery::Unknown => Ticks { sent: Tick::Question, delivered: Tick::Pending },
         }
     }
 }
 
 /// Which members still have to ack one group message. Only members that were reachable when it
-/// was sent are waited for. The message counts as fully received only if every member got it: one
+/// was sent are waited for. The message counts as fully delivered only if every member got it: one
 /// that was unreachable at send time, or dropped out before acking, makes the end result `Failed`.
 #[derive(Clone, Debug)]
 pub struct GroupChatAcks {
@@ -78,12 +80,6 @@ pub struct GroupChatAcks {
 impl GroupChatAcks {
     pub fn new(reachable: impl IntoIterator<Item = UserId>) -> Self {
         GroupChatAcks { waiting: reachable.into_iter().collect(), lost: false }
-    }
-
-    /// Some member could not be reached when the message went out: it can never be fully received.
-    pub fn with_missed(mut self, missed: bool) -> Self {
-        self.lost = missed;
-        self
     }
 
     /// `from` acked. `Some(end result)` when this was the last one we were waiting for.
@@ -102,7 +98,7 @@ impl GroupChatAcks {
     }
 
     fn outcome(&self) -> Option<Delivery> {
-        self.waiting.is_empty().then_some(if self.lost { Delivery::Failed } else { Delivery::Received })
+        self.waiting.is_empty().then_some(if self.lost { Delivery::Failed } else { Delivery::Delivered })
     }
 
     pub fn is_done(&self) -> bool {
@@ -123,7 +119,7 @@ mod tests {
         let mut a = GroupChatAcks::new([u("bob"), u("cy")]);
         assert!(!a.is_done());
         assert_eq!(a.ack(&u("bob")), None);
-        assert_eq!(a.ack(&u("cy")), Some(Delivery::Received));
+        assert_eq!(a.ack(&u("cy")), Some(Delivery::Delivered));
         assert!(a.is_done());
     }
 
@@ -148,17 +144,11 @@ mod tests {
         let mut b = GroupChatAcks::new([u("bob"), u("cy")]);
         assert_eq!(b.ack(&u("bob")), None);
         assert_eq!(b.drop_member(&u("bob")), None);
-        assert_eq!(b.ack(&u("cy")), Some(Delivery::Received));
+        assert_eq!(b.ack(&u("cy")), Some(Delivery::Delivered));
     }
 
-    #[test]
-    fn a_member_that_was_unreachable_at_send_time_means_no_double_tick() {
-        let mut a = GroupChatAcks::new([u("bob")]).with_missed(true);
-        assert_eq!(a.ack(&u("bob")), Some(Delivery::Failed));
-    }
-
-    fn t(sent: Tick, received: Tick) -> Ticks {
-        Ticks { sent, received }
+    fn t(sent: Tick, delivered: Tick) -> Ticks {
+        Ticks { sent, delivered }
     }
 
     #[test]
@@ -166,7 +156,7 @@ mod tests {
         let fresh = Ticks::default();
         let sent = fresh.apply(Delivery::Sent);
         assert_eq!(sent, t(Tick::Ok, Tick::Pending));
-        assert_eq!(sent.apply(Delivery::Received), t(Tick::Ok, Tick::Ok));
+        assert_eq!(sent.apply(Delivery::Delivered), t(Tick::Ok, Tick::Ok));
         // never left this computer
         assert_eq!(fresh.apply(Delivery::Failed), t(Tick::Cross, Tick::Pending));
         // queued for an offline peer
@@ -179,9 +169,9 @@ mod tests {
     #[test]
     fn ticks_are_updated_later() {
         let question = Ticks::default().apply(Delivery::Sent).apply(Delivery::Unknown);
-        assert_eq!(question.apply(Delivery::Received), t(Tick::Ok, Tick::Ok), "a late ack");
+        assert_eq!(question.apply(Delivery::Delivered), t(Tick::Ok, Tick::Ok), "a late ack");
         let cross = Ticks::default().apply(Delivery::Sent).apply(Delivery::Failed);
-        assert_eq!(cross.apply(Delivery::Received), t(Tick::Ok, Tick::Ok));
+        assert_eq!(cross.apply(Delivery::Delivered), t(Tick::Ok, Tick::Ok));
         assert_eq!(cross.apply(Delivery::Unknown), cross, "a stale timeout does not soften a known failure");
         assert_eq!(cross.apply(Delivery::Sent), t(Tick::Ok, Tick::Pending), "sent again");
         assert_eq!(Ticks::default().apply(Delivery::Unknown).apply(Delivery::Sent), t(Tick::Ok, Tick::Pending), "queued, then out");
@@ -189,7 +179,7 @@ mod tests {
 
     #[test]
     fn a_received_message_is_never_downgraded() {
-        let done = Ticks::default().apply(Delivery::Received);
+        let done = Ticks::default().apply(Delivery::Delivered);
         for late in [Delivery::Sent, Delivery::Unknown, Delivery::Failed] {
             assert_eq!(done.apply(late), done, "{late:?}");
         }

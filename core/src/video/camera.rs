@@ -5,15 +5,16 @@
 #![cfg_attr(target_os = "android", allow(unused))] // no capture on Android: only the stubs below are used
 
 use std::{
+    collections::BTreeMap,
     sync::{
         atomic::{AtomicBool, Ordering},
-        mpsc, Arc,
+        mpsc, Arc, Mutex, PoisonError,
     },
-    thread::{self, JoinHandle},
-    time::Duration,
+    thread,
+    time::{Duration, Instant},
 };
 
-use anyhow::{anyhow, Context, Result};
+use anyhow::{anyhow, Result};
 #[cfg(not(target_os = "android"))]
 use nokhwa::{
     pixel_format::RgbFormat,
@@ -21,11 +22,14 @@ use nokhwa::{
     Buffer, Camera,
 };
 
-use super::{frame::Frame, slot::FrameSlot};
+use super::{frame::Frame, slot::FrameSlot, Opening, Worker};
 
 /// This many failed reads in a row end the capture (camera unplugged or taken by another app).
 const MAX_CONSECUTIVE_ERRORS: u32 = 30;
 const OPEN_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// One lock per camera index, held by the capture thread for as long as it has the device.
+static DEVICES: Mutex<BTreeMap<u32, Arc<Mutex<()>>>> = Mutex::new(BTreeMap::new());
 
 /// A camera the system knows about.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -63,53 +67,37 @@ fn to_frame(buf: &Buffer) -> Result<Frame> {
     Ok(Frame::new(img.width(), img.height(), img.into_raw())?)
 }
 
+/// Marks a `Worker` as a camera capture.
+pub enum CameraKind {}
+
 /// A running capture; stops (and releases the camera) on `stop` or drop.
-pub struct CameraCapture {
-    stop: Arc<AtomicBool>,
-    thread: Option<JoinHandle<()>>,
-}
+pub type CameraCapture = Worker<CameraKind>;
 
 impl CameraCapture {
-    /// Open camera `index` and start filling `slot`. Returns once the camera is open (or failed).
+    /// Open camera `index` on its own thread, which then fills `slot`. Returns at once.
     #[cfg(not(target_os = "android"))]
-    pub fn start(index: u32, slot: FrameSlot) -> Result<CameraCapture> {
+    pub fn open(index: u32, slot: FrameSlot) -> Result<Opening<CameraCapture>> {
         let stop = Arc::new(AtomicBool::new(false));
-        let (opened_tx, opened_rx) = mpsc::channel::<Result<(), String>>();
+        let (opened_tx, opened) = mpsc::channel::<Result<(), String>>();
         let thread = thread::Builder::new().name("camera".into()).spawn({
             let stop = stop.clone();
             move || capture_loop(index, slot, stop, opened_tx)
         })?;
-        match opened_rx.recv_timeout(OPEN_TIMEOUT) {
-            Ok(Ok(())) => Ok(CameraCapture { stop, thread: Some(thread) }),
-            Ok(Err(e)) => Err(anyhow!(e)).context("cannot open the camera"),
-            Err(_) => {
-                stop.store(true, Ordering::Relaxed);
-                Err(anyhow!("the camera did not open in {} s", OPEN_TIMEOUT.as_secs()))
-            }
-        }
+        Ok(Opening {
+            stop,
+            thread: Some(thread),
+            opened,
+            since: Instant::now(),
+            timeout: OPEN_TIMEOUT,
+            failed: "cannot open the camera",
+            late: "the camera did not open in time",
+            build: Worker::new,
+        })
     }
 
     #[cfg(target_os = "android")]
-    pub fn start(_index: u32, _slot: FrameSlot) -> Result<CameraCapture> {
+    pub fn open(_index: u32, _slot: FrameSlot) -> Result<Opening<CameraCapture>> {
         Err(anyhow!("the camera is not available on Android"))
-    }
-
-    /// False once the capture ended by itself (camera lost) or was stopped.
-    pub fn is_running(&self) -> bool {
-        self.thread.as_ref().is_some_and(|t| !t.is_finished())
-    }
-
-    pub fn stop(&mut self) {
-        self.stop.store(true, Ordering::Relaxed);
-        if let Some(t) = self.thread.take() {
-            let _ = t.join();
-        }
-    }
-}
-
-impl Drop for CameraCapture {
-    fn drop(&mut self) {
-        self.stop();
     }
 }
 
@@ -132,6 +120,13 @@ fn open_camera(index: u32) -> Result<Camera, nokhwa::NokhwaError> {
 
 #[cfg(not(target_os = "android"))]
 fn capture_loop(index: u32, slot: FrameSlot, stop: Arc<AtomicBool>, opened: mpsc::Sender<Result<(), String>>) {
+    // Wait for an earlier capture of this camera (dropped while opening, or the settings preview)
+    // to release it. `_held` is declared before `camera`, so it is released after the camera.
+    let device = DEVICES.lock().unwrap_or_else(PoisonError::into_inner).entry(index).or_default().clone();
+    let _held = device.lock().unwrap_or_else(PoisonError::into_inner);
+    if stop.load(Ordering::Relaxed) {
+        return; // nobody wants this one any more
+    }
     let mut camera = match open_camera(index) {
         Ok(c) => c,
         Err(e) => {
@@ -141,11 +136,14 @@ fn capture_loop(index: u32, slot: FrameSlot, stop: Arc<AtomicBool>, opened: mpsc
     };
     let _ = opened.send(Ok(()));
     let mut errors = 0;
+    // A thread abandoned by a dropped or timed out opening must leave the slot alone: it may be in use again.
     while !stop.load(Ordering::Relaxed) {
         match camera.frame().map_err(|e| anyhow!("{e}")).and_then(|b| to_frame(&b)) {
             Ok(frame) => {
                 errors = 0;
-                slot.put(frame);
+                if !stop.load(Ordering::Relaxed) {
+                    slot.put(frame);
+                }
             }
             Err(e) => {
                 errors += 1;
@@ -159,5 +157,7 @@ fn capture_loop(index: u32, slot: FrameSlot, stop: Arc<AtomicBool>, opened: mpsc
         }
     }
     let _ = camera.stop_stream();
-    slot.clear();
+    if !stop.load(Ordering::Relaxed) {
+        slot.clear(); // ended by itself; after a stop the slot belongs to the owner
+    }
 }

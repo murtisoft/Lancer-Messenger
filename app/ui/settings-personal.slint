@@ -1,0 +1,173 @@
+import { Tr } from "tr.slint";
+import { Theme } from "theme.slint";
+import { UserStatus } from "types.slint";
+import { Avatar } from "avatar.slint";
+import { FocusSpot } from "focus-spot.slint";
+import { Dropdown, FieldLabel, KeyFocus, SectionTitle } from "controls.slint";
+
+// The Personal section of the settings page: picture, names, role and status.
+export component PersonalSection inherits VerticalLayout {
+    in property <string> name;                // account name (read-only here)
+    in-out property <string> display-name;    // optional name shown instead of it (empty = none)
+    in property <string> initial;
+    in property <color> tint;
+    in property <image> picture;
+    in property <UserStatus> status;
+    in property <string> role;
+    in property <string> avatar-note;         // why the picked picture was not taken (empty = fine)
+    in property <length> label-w;
+    in property <length> avatar-w;
+    in property <length> row-h;
+    callback pick-avatar();
+    callback status-chosen(UserStatus);
+    callback done(string);                    // role text (Enter or when the field loses focus)
+    callback display-name-done(string);       // display name text (same moments)
+    callback escape();                        // Escape / Android back in a text field
+
+    // Saves both text fields: leaving the page changes no focus.
+    public function commit() {
+        root.display-name-done(display-input.text);
+        root.done(role-input.text);
+    }
+    pure function status-index(s: UserStatus) -> int {
+        s == UserStatus.online ? 0 : s == UserStatus.busy ? 1 : s == UserStatus.away ? 2 : 3
+    }
+
+    spacing: Theme.space-sm;
+
+    SectionTitle { text: Tr.t("Personal", @tr("Personal")); }
+    if root.avatar-note != "": Text {
+        text: root.avatar-note;
+        color: Theme.danger;
+        font-size: Theme.font-sm;
+        wrap: word-wrap;
+    }
+    // The picture box is as high as the four rows beside it (desktop: 4 x 32 px + 3 x 6 px gaps).
+    HorizontalLayout {
+        spacing: Theme.space-lg;
+        // the picture is clickable (Rust opens the file chooser)
+        Rectangle {
+            width: root.avatar-w;
+            height: root.avatar-w;
+            accessible-role: button;
+            accessible-label: Tr.t("Change", @tr("Change"));
+            accessible-action-default => { root.pick-avatar(); }
+            Avatar { initial: root.initial; tint: root.tint; picture: root.picture; size: root.avatar-w; }
+            Rectangle {
+                border-radius: max(4px, root.avatar-w * 0.2);   // same as `Avatar` (a fifth of the side)
+                background: avatar-touch.has-hover ? Theme.scrim : transparent;
+                Text { x: 0; y: 0; width: parent.width; height: parent.height; text: avatar-touch.has-hover ? Tr.t("Change", @tr("Change")) : ""; color: Theme.text-on-accent; font-size: Theme.font-sm; font-weight: 700; horizontal-alignment: center; vertical-alignment: center; }
+            }
+            KeyFocus { border-radius: max(4px, root.avatar-w * 0.2); activate => { root.pick-avatar(); } }
+            avatar-touch := TouchArea { clicked => { root.pick-avatar(); } }
+        }
+        VerticalLayout {
+            spacing: 6px;
+            horizontal-stretch: 1;
+            // account name: the id others know us by; read-only
+            HorizontalLayout {
+                height: root.row-h;
+                spacing: Theme.space-md;
+                FieldLabel { width: root.label-w; height: root.row-h; text: Tr.t("Account Name:", @tr("Account Name:")); }
+                Rectangle {
+                    horizontal-stretch: 1;
+                    // a disabled input box: the boxes below, with a fainter fill
+                    background: Theme.bg-input.with-alpha(0.5);
+                    border-radius: Theme.radius-md;
+                    Text { x: Theme.space-md; y: 0; width: parent.width - 2 * Theme.space-md; height: parent.height; vertical-alignment: center; text: root.name; color: Theme.text-primary; font-size: Theme.font-md; font-weight: 700; overflow: elide; }
+                }
+            }
+            // display name: shown instead of the account name when set (empty = none)
+            HorizontalLayout {
+                height: root.row-h;
+                spacing: Theme.space-md;
+                FieldLabel { width: root.label-w; height: root.row-h; text: Tr.t("Display Name:", @tr("Display Name:")); }
+                Rectangle {
+                    horizontal-stretch: 1;
+                    background: Theme.bg-input;
+                    border-radius: Theme.radius-md;
+                    display-input := TextInput {
+                        x: Theme.space-md;
+                        y: 0;
+                        width: parent.width - 2 * Theme.space-md;
+                        height: parent.height;
+                        vertical-alignment: center;
+                        color: Theme.text-primary;
+                        font-size: Theme.font-sm;
+                        single-line: true;
+                        text: root.display-name;
+                        accepted => { root.display-name-done(self.text); }
+                        key-pressed(e) => {
+                            if (e.text == Key.Escape) { root.escape(); return accept; }
+                            return reject;
+                        }
+                        changed has-focus => { if (self.has-focus) { FocusSpot.report(self.absolute-position, self.height); } else { root.display-name-done(self.text); } }
+                    }
+                    if display-input.text == "": Text {
+                        x: Theme.space-md;
+                        y: 0;
+                        width: parent.width - 2 * Theme.space-md;
+                        height: parent.height;
+                        vertical-alignment: center;
+                        text: Tr.t("Optional: shown instead of the account name", @tr("Optional: shown instead of the account name"));
+                        color: Theme.text-muted;
+                        font-size: Theme.font-sm;
+                        overflow: elide;
+                    }
+                }
+            }
+            HorizontalLayout {
+                height: root.row-h;
+                spacing: Theme.space-md;
+                FieldLabel { width: root.label-w; height: root.row-h; text: Tr.t("Role:", @tr("Role:")); }
+                Rectangle {
+                    horizontal-stretch: 1;
+                    background: Theme.bg-input;
+                    border-radius: Theme.radius-md;
+                    role-input := TextInput {
+                        x: Theme.space-md;
+                        y: 0;
+                        width: parent.width - 2 * Theme.space-md;
+                        height: parent.height;
+                        vertical-alignment: center;
+                        color: Theme.text-primary;
+                        font-size: Theme.font-sm;
+                        single-line: true;
+                        text: root.role;
+                        accepted => { root.done(self.text); }
+                        key-pressed(e) => {
+                            if (e.text == Key.Escape) { root.escape(); return accept; }
+                            return reject;
+                        }
+                        changed has-focus => { if (self.has-focus) { FocusSpot.report(self.absolute-position, self.height); } else { root.done(self.text); } }
+                    }
+                    if role-input.text == "": Text {
+                        x: Theme.space-md;
+                        y: 0;
+                        width: parent.width - 2 * Theme.space-md;
+                        height: parent.height;
+                        vertical-alignment: center;
+                        text: Tr.t("e.g. Family (empty = Others)", @tr("e.g. Family (empty = Others)"));
+                        color: Theme.text-muted;
+                        font-size: Theme.font-sm;
+                        overflow: elide;
+                    }
+                }
+            }
+            HorizontalLayout {
+                height: root.row-h;
+                spacing: Theme.space-md;
+                FieldLabel { width: root.label-w; height: root.row-h; text: Tr.t("Status:", @tr("Status:")); }
+                Dropdown {
+                    accessible-label: Tr.t("Status:", @tr("Status:"));
+                    horizontal-stretch: 1;
+                    model: [Tr.t("Online", @tr("Online")), Tr.t("Busy", @tr("Busy")), Tr.t("Away", @tr("Away")), Tr.t("Stealth", @tr("Stealth"))];
+                    index: root.status-index(root.status);
+                    selected(i) => {
+                        root.status-chosen(i == 0 ? UserStatus.online : i == 1 ? UserStatus.busy : i == 2 ? UserStatus.away : UserStatus.stealth);
+                    }
+                }
+            }
+        }
+    }
+}

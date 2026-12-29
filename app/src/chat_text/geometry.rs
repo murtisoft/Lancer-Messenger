@@ -1,6 +1,6 @@
 //! Pure: where every chat row and selectable block sits, and which text position a point means.
 //! All values are logical pixels in content coordinates (they move with the scroll). Blocks are
-//! numbered in reading order: sender, time (or gutter time), body, links; `doc.rs` uses the same.
+//! numbered in reading order: sender, time (or gutter time), body; `doc.rs` uses the same.
 
 use super::doc::Pos;
 
@@ -21,10 +21,9 @@ pub struct Metrics {
     /// Above a row with a header.
     pub head_top: f32,
     pub row_bottom: f32,
-    /// Between header, body and links.
+    /// Between header and body.
     pub line_gap: f32,
     pub header_gap: f32,
-    pub link_height: f32,
     pub rule_height: f32,
     pub day_top: f32,
     pub day_bottom: f32,
@@ -55,7 +54,6 @@ pub enum Row {
         gutter: Option<Size>,
         ticks: bool,
         body: Body,
-        links: Vec<Size>,
     },
 }
 
@@ -107,7 +105,7 @@ pub fn layout(m: &Metrics, width: f32, rows: &[Row]) -> Geometry {
                 g.blocks.push(Rect { x: body_x, y: top, w: text.w, h: text.h });
                 text.h.ceil()
             }
-            Row::Message { header, gutter, ticks, body, links } => {
+            Row::Message { header, gutter, ticks, body } => {
                 let (x, column) = text_column(m, width, *ticks);
                 let head_top = if header.is_some() { m.head_top } else { 0.0 };
                 let mut y = top + head_top;
@@ -132,12 +130,6 @@ pub fn layout(m: &Metrics, width: f32, rows: &[Row]) -> Geometry {
                     Body::Rule => m.rule_height,
                     Body::File(h) => h.ceil(),
                 };
-                for link in links {
-                    y += m.line_gap;
-                    let line = m.link_height.max(link.h.ceil());
-                    g.blocks.push(Rect { x, y: y + ((line - link.h) / 2.0).floor(), w: link.w.min(column), h: link.h });
-                    y += line;
-                }
                 let used = y - top - head_top;
                 let content = if header.is_some() { used.max(m.avatar) } else { used };
                 head_top + content + m.row_bottom
@@ -151,12 +143,6 @@ pub fn layout(m: &Metrics, width: f32, rows: &[Row]) -> Geometry {
 }
 
 impl Geometry {
-    /// The row under `y`; `None` in the padding and gaps.
-    pub fn row_at(&self, y: f32) -> Option<usize> {
-        let i = self.rows.partition_point(|r| r.top <= y).checked_sub(1)?;
-        (y < self.rows[i].top + self.rows[i].height).then_some(i)
-    }
-
     /// The text position for a point anywhere, as a drag needs it. `offset(block, x, y)` gives the
     /// byte at a point relative to the block (`TextLayout::offset_at`). Level with some blocks:
     /// the nearest of them sideways. Between blocks: the start of the next one. Below all: the end.
@@ -186,7 +172,7 @@ mod tests {
 
     const M: Metrics = Metrics {
         pad: 10.0, row_gap: 2.0, avatar: 40.0, column_gap: 8.0, ticks: 20.0, head_top: 6.0, row_bottom: 4.0,
-        line_gap: 2.0, header_gap: 6.0, link_height: 20.0, rule_height: 9.0, day_top: 8.0, day_bottom: 4.0,
+        line_gap: 2.0, header_gap: 6.0, rule_height: 9.0, day_top: 8.0, day_bottom: 4.0,
     };
     const BODY: Size = Size { w: 100.0, h: 20.0 };
     const TIME: Size = Size { w: 30.0, h: 14.0 };
@@ -196,7 +182,7 @@ mod tests {
     }
 
     fn stacked() -> Geometry {
-        let row = Row::Message { header: None, gutter: Some(TIME), ticks: false, body: Body::Text(BODY), links: Vec::new() };
+        let row = Row::Message { header: None, gutter: Some(TIME), ticks: false, body: Body::Text(BODY) };
         layout(&M, 400.0, &[row])
     }
 
@@ -209,15 +195,10 @@ mod tests {
     #[test]
     fn a_day_rule_and_a_message_with_a_header() {
         let header = Some((Size { w: 30.0, h: 20.0 }, TIME));
-        let message = Row::Message { header, gutter: None, ticks: false, body: Body::Text(BODY), links: Vec::new() };
+        let message = Row::Message { header, gutter: None, ticks: false, body: Body::Text(BODY) };
         let g = layout(&M, 400.0, &[Row::Day { text_height: 15.0 }, message]);
         assert_eq!(g.blocks, [rect(58.0, 45.0, 30.0, 20.0), rect(94.0, 51.0, 30.0, 14.0), rect(58.0, 67.0, 100.0, 20.0)]);
         assert_eq!(g.height, 101.0);
-        assert_eq!(g.row_at(5.0), None);
-        assert_eq!(g.row_at(10.0), Some(0));
-        assert_eq!(g.row_at(37.0), None);
-        assert_eq!(g.row_at(39.0), Some(1));
-        assert_eq!(g.row_at(91.0), None);
     }
 
     #[test]

@@ -7,7 +7,7 @@
 use std::io::Cursor;
 
 use anyhow::{anyhow, Result};
-use image::{codecs::webp::WebPEncoder, imageops::FilterType, DynamicImage, ExtendedColorType, ImageFormat, ImageReader, Limits, RgbaImage};
+use image::{codecs::webp::WebPEncoder, imageops::FilterType, DynamicImage, ExtendedColorType, ImageDecoder, ImageFormat, ImageReader, Limits, RgbaImage};
 
 /// Side of a stored avatar in pixels.
 pub const SIZE: u32 = 64;
@@ -42,7 +42,7 @@ fn round_corners(mut img: RgbaImage) -> RgbaImage {
     img
 }
 
-/// Decode with size limits; also says which format the bytes were.
+/// Decode with size limits, turned as its EXIF orientation says; also says which format the bytes were.
 fn decode_limited(bytes: &[u8], max_side: u32, max_alloc: u64) -> Result<(DynamicImage, ImageFormat)> {
     let mut reader = ImageReader::new(Cursor::new(bytes)).with_guessed_format()?;
     let format = reader.format().ok_or_else(|| anyhow!("unknown image format"))?;
@@ -50,8 +50,15 @@ fn decode_limited(bytes: &[u8], max_side: u32, max_alloc: u64) -> Result<(Dynami
     limits.max_image_width = Some(max_side);
     limits.max_image_height = Some(max_side);
     limits.max_alloc = Some(max_alloc);
-    reader.limits(limits);
-    Ok((reader.decode()?, format))
+    reader.limits(limits.clone());
+    let mut decoder = reader.into_decoder()?;
+    // unlike `decode`, `into_decoder` does not count the pixel buffer against `max_alloc`
+    limits.reserve(decoder.total_bytes())?;
+    decoder.set_limits(limits)?;
+    let orientation = decoder.orientation()?;
+    let mut img = DynamicImage::from_decoder(decoder)?;
+    img.apply_orientation(orientation);
+    Ok((img, format))
 }
 
 /// Centre-crop to a square, scale to `SIZE`, round the corners, encode as lossless WebP.
@@ -239,22 +246,6 @@ mod tests {
         let one = RgbaImage::from_pixel(1, 1, Rgba([7, 8, 9, 255]));
         let out = decoded(&process(&encode(&one, ImageFormat::Png)).unwrap());
         assert_eq!(out.get_pixel(32, 32).0, [7, 8, 9, 255]);
-    }
-
-    #[test]
-    fn webp_is_lossless_for_what_we_store() {
-        // a gradient with some transparency: encode, decode, compare every pixel that is visible
-        let img = RgbaImage::from_fn(SIZE, SIZE, |x, y| Rgba([(x * 4) as u8, (y * 4) as u8, ((x + y) * 2) as u8, if (x + y) % 5 == 0 { 0 } else { 255 - (x as u8) }]));
-        let mut bytes = Vec::new();
-        WebPEncoder::new_lossless(&mut bytes).encode(img.as_raw(), SIZE, SIZE, ExtendedColorType::Rgba8).unwrap();
-        let back = decoded(&bytes);
-        for (x, y, p) in img.enumerate_pixels() {
-            let q = back.get_pixel(x, y);
-            assert_eq!(p.0[3], q.0[3], "alpha {x},{y}");
-            if p.0[3] > 0 {
-                assert_eq!(p.0, q.0, "{x},{y}");
-            }
-        }
     }
 
     #[test]

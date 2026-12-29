@@ -1,9 +1,13 @@
+import { Tr } from "tr.slint";
 import { Theme } from "theme.slint";
+import { FilledButton } from "controls.slint";
 
-// Strip above the chat (48px): a coloured dot, the text (elided) and one button.
+// Strip above the chat (48px): a coloured dot, the text (elided) and one button. A long text wraps to two lines
+// before it elides; `tail` (the call time) is never cut.
 component Strip inherits Rectangle {
     in property <color> dot;
     in property <string> text;
+    in property <string> tail;
     in property <string> button;
     in property <color> button-color;
     in property <length> button-width: 72px;
@@ -15,17 +19,15 @@ component Strip inherits Rectangle {
     HorizontalLayout {
         padding-left: Theme.space-lg;
         padding-right: Theme.space-md;
-        padding-top: Theme.space-sm;
-        padding-bottom: Theme.space-sm;
+        padding-top: 2px;
+        padding-bottom: 2px;
         spacing: Theme.space-sm;
         VerticalLayout { alignment: center; Rectangle { width: Theme.status-dot; height: Theme.status-dot; border-radius: Theme.radius-round; background: root.dot; } }
-        Text { horizontal-stretch: 1; vertical-alignment: center; text: root.text; color: Theme.text-primary; font-size: Theme.font-md; overflow: elide; }
-        Rectangle {
-            width: root.button-width;
-            border-radius: Theme.radius-md;
-            background: touch.has-hover ? root.button-color.brighter(0.2) : root.button-color;
-            Text { x: 0; y: 0; width: parent.width; height: parent.height; text: root.button; color: Theme.text-on-accent; font-size: Theme.font-sm; font-weight: 700; horizontal-alignment: center; vertical-alignment: center; }
-            touch := TouchArea { clicked => { root.clicked(); } }
+        Text { horizontal-stretch: 1; min-width: 0px; vertical-alignment: center; text: root.text; color: Theme.text-primary; font-size: Theme.font-md; wrap: word-wrap; overflow: elide; }
+        if root.tail != "": Text { vertical-alignment: center; text: root.tail; color: Theme.text-primary; font-size: Theme.font-md; }
+        VerticalLayout {
+            alignment: center;
+            FilledButton { label: root.button; tint: root.button-color; min-size: root.button-width; clicked => { root.clicked(); } }
         }
     }
 }
@@ -39,8 +41,9 @@ export component CallBar inherits Strip {
     callback hangup();
 
     dot: Theme.status-online;
-    text: root.name + "  ·  " + root.time;
-    button: "Hang up";
+    text: root.name;
+    tail: root.time;
+    button: Tr.t("Hang up", @tr("Hang up"));
     button-color: Theme.danger;
     clicked => { root.hangup(); }
 }
@@ -51,7 +54,7 @@ export component CallRibbon inherits Strip {
     callback join();
 
     dot: Theme.accent;
-    button: "Join";
+    button: Tr.t("Join", @tr("Join"));
     button-color: Theme.accent;
     button-width: 64px;
     clicked => { root.join(); }

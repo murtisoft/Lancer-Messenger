@@ -1,0 +1,21 @@
+// Translations from external `.po` files for the `.slint` strings. Callers write `Tr.t("Send", @tr("Send"))`:
+// the external translation when there is one, else what `@tr` gives. Rust bumps `revision` on a language change.
+export global Tr {
+    in-out property <int> revision;
+    // msgid, bundled text, revision (only there so that bindings run again)
+    pure callback lookup(string, string, int) -> string;
+    lookup(msgid, bundled, revision) => { return bundled; }
+
+    // msgid, bundled text (already filled), the value for the `{}`, revision
+    pure callback lookup-arg(string, string, string, int) -> string;
+    lookup-arg(msgid, bundled, arg, revision) => { return bundled; }
+
+    // for `@tr` strings with one `{}`: `Tr.f("Message {}", @tr("Message {}", name), name)`
+    public pure function f(msgid: string, bundled: string, arg: string) -> string {
+        return root.lookup-arg(msgid, bundled, arg, root.revision);
+    }
+
+    public pure function t(msgid: string, bundled: string) -> string {
+        return root.lookup(msgid, bundled, root.revision);
+    }
+}

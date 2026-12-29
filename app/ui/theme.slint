@@ -1,7 +1,8 @@
 // Lancer design tokens. Discord-like layout, but greys are lighter than a typical dark theme.
 // Use these everywhere instead of literal colors/sizes.
 
-import { UserStatus } from "types.slint";
+import { Tr } from "tr.slint";
+import { UserStatus, EmojiBridge } from "types.slint";
 
 export global Theme {
     // ---- surfaces (darkest -> lightest) ----
@@ -39,7 +40,6 @@ export global Theme {
     out property <length> font-sm: 13px;
     out property <length> font-md: 15px;
     out property <length> font-lg: 18px;
-    out property <length> font-xl: 24px;
 
     // ---- spacing ----
     out property <length> space-xs: 4px;
@@ -51,12 +51,12 @@ export global Theme {
     // ---- corner radii ----
     out property <length> radius-sm: 4px;
     out property <length> radius-md: 8px;
-    out property <length> radius-lg: 12px;
     out property <length> radius-round: 999px;
 
     // ---- fixed sizes ----
     // Set by `MainWindow`: true on touch screens (Android or a narrow window), where buttons are at least 44px.
     in-out property <bool> touch: false;
+    in-out property <bool> android: false;   // soft keyboard: Enter is a new line
     out property <length> sidebar-width: 260px;
     out property <length> header-height: 48px;
     out property <length> row-height: 48px;
@@ -69,6 +69,17 @@ export global Theme {
     out property <length> status-dot: 12px;
 
     // ---- helpers ----
+    // Text drawn on a fraction of a physical pixel comes out warped (uneven spacing, glyphs at different heights).
+    // Every position or size that depends on a division, a centring, a font height or a scroll offset goes through
+    // one of these (`snap`: nearest whole physical pixel, `snap-up`: next whole one, for heights).
+    pure public function snap(v: length) -> length {
+        Math.round(v / 1px * EmojiBridge.scale) / EmojiBridge.scale * 1px
+    }
+
+    pure public function snap-up(v: length) -> length {
+        Math.ceil(v / 1px * EmojiBridge.scale) / EmojiBridge.scale * 1px
+    }
+
     pure public function status-color(s: UserStatus) -> color {
         s == UserStatus.online ? status-online
         : s == UserStatus.busy ? status-busy
@@ -77,9 +88,9 @@ export global Theme {
     }
 
     pure public function status-text(s: UserStatus) -> string {
-        s == UserStatus.online ? "Online"
-        : s == UserStatus.busy ? "Busy"
-        : s == UserStatus.away ? "Away"
-        : "Stealth"
+        s == UserStatus.online ? Tr.t("Online", @tr("Online"))
+        : s == UserStatus.busy ? Tr.t("Busy", @tr("Busy"))
+        : s == UserStatus.away ? Tr.t("Away", @tr("Away"))
+        : Tr.t("Stealth", @tr("Stealth"))
     }
 }

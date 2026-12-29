@@ -1,6 +1,9 @@
 // Internal graphics decoded from the embedded lossless WebP files in `app/src/assets.rs` (Slint cannot
 // load WebP from `@image-url`). Use `Icons.name` where an `@image-url(...)` icon was.
+import { Theme } from "theme.slint";
+
 export global Icons {
+    out property <color> accent: Theme.accent;   // Rust tints the "on" icons towards it
     in property <image> app;   // window icon
 
     // Mic/speaker/camera toggles (`toggle.rs`). Arguments: the setting `off`, call active, settings open,
@@ -51,7 +54,6 @@ export global Icons {
     in property <string> fallback-drawer;
     in property <string> glyph-file;
     in property <string> glyph-delivered;
-    in property <string> glyph-read;
     in property <string> glyph-failed;
     in property <string> glyph-unknown;
     in property <string> glyph-check;
@@ -60,5 +62,4 @@ export global Icons {
     in property <string> glyph-send;
     in property <string> glyph-expanded;
     in property <string> glyph-collapsed;
-    in property <[string]> quick-emojis;
 }

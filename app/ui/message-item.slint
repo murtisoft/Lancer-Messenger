@@ -1,4 +1,5 @@
 // One row of the chat log: a message, a system event or a day rule.
+import { Tr } from "tr.slint";
 import { Theme } from "theme.slint";
 import { ChatMessage, RowPlace, ChatLayout } from "types.slint";
 import { Avatar } from "avatar.slint";
@@ -37,9 +38,9 @@ export component MessageItem inherits Rectangle {
         : hover.mouse-x >= root.width - 10px ? (root.msg.delivery2 != 0 ? 2 : 1)
         : (root.msg.delivery2 != 0 ? 1 : 0);
     property <string> tick-tip: root.tick-over == 2
-        ? (root.msg.delivery2 == 1 ? "Received" : root.msg.delivery2 == 2 ? "Delivery failed" : "No answer yet")
+        ? (root.msg.delivery2 == 1 ? Tr.t("Delivered", @tr("Delivered")) : root.msg.delivery2 == 2 ? Tr.t("Delivery failed", @tr("Delivery failed")) : Tr.t("No answer yet", @tr("No answer yet")))
         : root.tick-over == 1
-        ? (root.msg.delivery == 1 ? "Sent" : root.msg.delivery == 2 ? "Not sent: they could not be reached" : root.msg.delivery == 4 ? "Waiting for them to come online" : "No answer yet")
+        ? (root.msg.delivery == 1 ? Tr.t("Sent", @tr("Sent")) : root.msg.delivery == 2 ? Tr.t("Not sent: they could not be reached", @tr("Not sent: they could not be reached")) : root.msg.delivery == 4 ? Tr.t("Waiting for them to come online", @tr("Waiting for them to come online")) : Tr.t("No answer yet", @tr("No answer yet")))
         : "";
     // Message rows and events light up under the pointer (the time of an event shows at the left edge then); day rules do not.
     background: !root.msg.is-day && root.lit ? Theme.bg-hover.with-alpha(0.45) : transparent;
@@ -82,18 +83,18 @@ export component MessageItem inherits Rectangle {
         visible: !b.gutter || root.lit || root.place.marks.length > 0;
     }
     // Links of the text (`links.rs`): the OS opens them.
-    for b[i] in root.place.blocks: TouchArea {
-        x: b.x;
-        y: b.y;
-        width: b.link >= 0 ? b.w : 0px;
-        height: b.link >= 0 ? b.h : 0px;
+    for l[i] in root.place.links: TouchArea {
+        x: l.x;
+        y: l.y;
+        width: l.w;
+        height: l.h;
         mouse-cursor: MouseCursor.pointer;
         changed has-hover => {
             if (self.has-hover) { root.over-link = i; }
             else if (root.over-link == i) { root.over-link = -1; }
         }
-        pointer-event(e) => { root.context-pointer(e, self.absolute-position.x + self.mouse-x, self.absolute-position.y + self.mouse-y, root.msg.link-targets[b.link]); }
-        clicked => { if (!root.held) { root.open-link(root.msg.link-targets[b.link]); } }
+        pointer-event(e) => { root.context-pointer(e, self.absolute-position.x + self.mouse-x, self.absolute-position.y + self.mouse-y, root.msg.link-targets[l.link]); }
+        clicked => { if (!root.held) { root.open-link(root.msg.link-targets[l.link]); } }
     }
     if root.msg.is-rule: Rectangle {
         x: root.place.body-x;

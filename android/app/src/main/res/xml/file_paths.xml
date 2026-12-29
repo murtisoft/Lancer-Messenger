@@ -5,4 +5,6 @@
     <external-files-path name="external_files" path="." />
     <!-- files picked for sending are copied here -->
     <cache-path name="cache" path="." />
+    <!-- received files when there is no shared storage (`downloadsDir` fallback) -->
+    <files-path name="downloads" path="downloads/" />
 </paths>

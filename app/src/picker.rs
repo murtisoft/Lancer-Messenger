@@ -67,6 +67,16 @@ impl Picker {
         Picker { roles, selected: BTreeSet::new(), locked: locked.into_iter().collect() }
     }
 
+    /// Replace the hierarchy. The checks of people no longer in it are kept, unused until they are back.
+    /// `false` when nothing changed.
+    pub fn set_roles(&mut self, roles: Vec<PickRole>) -> bool {
+        if roles == self.roles {
+            return false;
+        }
+        self.roles = roles;
+        true
+    }
+
     pub fn roles(&self) -> &[PickRole] {
         &self.roles
     }
@@ -127,7 +137,11 @@ impl Picker {
 
     pub fn toggle_all(&mut self) {
         let ids = self.free_ids(None);
-        self.set_all(&ids, self.state_of(&ids) != Tri::Checked);
+        if self.state_of(&ids) == Tri::Checked {
+            self.selected.clear(); // also those who are away just now
+        } else {
+            self.set_all(&ids, true);
+        }
     }
 
     fn set_all(&mut self, ids: &[UserId], on: bool) {

@@ -8,10 +8,11 @@ use lancer_core::{identity::UserId, model::ChatId};
 #[cfg(not(target_os = "android"))]
 use slint::ComponentHandle;
 
+use crate::i18n::{tr, tr_args};
 use crate::{
     chat_model::{self, format_time, Line},
     platform::NotifyChannel,
-    sound, toast, App,
+    sound, App,
 };
 #[cfg(not(target_os = "android"))]
 use crate::shake;
@@ -43,28 +44,30 @@ impl App {
 
     /// We nudged `chat`: say so in the chat, play the sound (not when Busy), start the lockout.
     pub(crate) fn on_nudge_sent(&mut self, chat: ChatId) {
-        let line = Line::system_note(format!("You nudged {}", self.chat_name(&chat)), format_time(chrono::Local::now()));
+        let line = Line::system_note(tr_args("You nudged {}", &[&self.chat_name(&chat)]), format_time(chrono::Local::now()));
         self.add_line(chat.clone(), line);
-        if self.sound_on && self.me.status != lancer_core::model::Status::Busy {
-            if let Some(player) = &self.sound {
-                player.play_sound(sound::Sound::Nudge);
-            }
-        }
+        self.cue(sound::Sound::Nudge);
         self.start_shake(); // the sender's window shakes too
         self.lock_nudge(chat);
     }
 
     /// Shake the window ~600 ms in random 2D directions with decaying offsets (nudge, for sender and
-    /// receiver) if it is visible; the position is restored at the end. Where windows cannot be moved
-    /// (Wayland) the content shakes instead (`shake-x` / `shake-y`).
+    /// receiver) if it is visible and we are not Busy; the position is restored at the end. Where windows
+    /// cannot be moved (Wayland, or a maximized window) the content shakes instead (`shake-x` / `shake-y`).
     #[cfg(not(target_os = "android"))]
     pub(crate) fn start_shake(&mut self) {
         let Some(ui) = self.ui.upgrade() else { return };
-        if !ui.window().is_visible() || self.shake_timer.running() {
+        use slint::winit_030::WinitWindowAccessor;
+        if self.me.status == lancer_core::model::Status::Busy || !ui.window().is_visible() || self.shake_timer.running() {
+            return;
+        }
+        // moving a minimized or maximized window can break its restore
+        let (minimized, maximized) = ui.window().with_winit_window(|w| (w.is_minimized() == Some(true), w.is_maximized())).unwrap_or_default();
+        if minimized {
             return;
         }
         let origin = ui.window().position();
-        let move_window = window_can_move();
+        let move_window = window_can_move() && !maximized;
         let seed = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(1, |d| d.as_nanos() as u64);
         let start = std::time::Instant::now();
         let (weak, timer) = (self.ui.clone(), Rc::downgrade(&self.shake_timer));
@@ -105,8 +108,9 @@ impl App {
             ChatId::GroupChat(g) => self.groups.iter().find(|x| x.id == *g).map(|x| x.name.as_str()),
             ChatId::Direct(_) => None,
         };
-        let (title, body) = toast::message_content(&name, group, text.strip_prefix(name.as_str()).unwrap_or(&text).trim());
-        self.toast(NotifyChannel::Messages, Some(&chat), Some(&chat), &title, &body);
+        // the whole note as the body: translations may put the name anywhere in it
+        let title = group.map_or_else(|| tr("Nudge"), str::to_string);
+        self.toast(NotifyChannel::Messages, Some(&chat), Some(&chat), &title, &text);
         self.start_shake();
         self.lock_nudge(chat);
     }

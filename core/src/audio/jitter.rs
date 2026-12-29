@@ -51,8 +51,11 @@ pub struct JitterStats {
 
 pub struct JitterBuffer {
     queue: BTreeMap<u32, Vec<u8>>,
-    /// Sequence number due next; `None` while (re)buffering.
+    /// Sequence number due next; `None` before the first playout. Kept while rebuffering: nothing older
+    /// than what already played is accepted again.
     next: Option<u32>,
+    /// False while (re)buffering.
+    playing: bool,
     empty_run: u32,
     /// Frames to collect before playing (adapts to the network, see `START_TARGET`).
     target: usize,
@@ -65,7 +68,7 @@ pub struct JitterBuffer {
 
 impl Default for JitterBuffer {
     fn default() -> Self {
-        JitterBuffer { queue: BTreeMap::new(), next: None, empty_run: 0, target: START_TARGET, calm: 0, cooldown: 0, stats: JitterStats::default() }
+        JitterBuffer { queue: BTreeMap::new(), next: None, playing: false, empty_run: 0, target: START_TARGET, calm: 0, cooldown: 0, stats: JitterStats::default() }
     }
 }
 
@@ -85,7 +88,7 @@ impl JitterBuffer {
         if self.target < MAX_TARGET && self.cooldown == 0 {
             self.target += 1;
             self.cooldown = GROW_COOLDOWN;
-            self.next = None;
+            self.playing = false;
         }
     }
 
@@ -103,7 +106,7 @@ impl JitterBuffer {
         while self.queue.len() > self.target + EXTRA_DEPTH {
             let oldest = *self.queue.keys().next().unwrap();
             self.queue.remove(&oldest);
-            if self.next.is_some() {
+            if self.playing {
                 self.next = self.queue.keys().next().copied();
             }
         }
@@ -113,9 +116,10 @@ impl JitterBuffer {
     /// Called every 20 ms.
     pub fn pop(&mut self) -> Playout {
         self.cooldown = self.cooldown.saturating_sub(1);
-        let Some(next) = self.next else {
+        let Some(next) = self.next.filter(|_| self.playing) else {
             if self.queue.len() >= self.target {
                 self.next = self.queue.keys().next().copied();
+                self.playing = true;
                 self.empty_run = 0;
                 return self.pop();
             }
@@ -128,7 +132,11 @@ impl JitterBuffer {
                 return self.pop();
             }
         }
-        self.next = Some(next + 1);
+        // with nothing queued the slot is concealed but not given up: a sender that was muted or gated
+        // goes on with this very number
+        if !self.queue.is_empty() {
+            self.next = Some(next + 1);
+        }
         if let Some(payload) = self.queue.remove(&next) {
             self.calm += 1;
             if self.calm >= CALM_POPS && self.target > MIN_TARGET {
@@ -141,7 +149,7 @@ impl JitterBuffer {
         if self.queue.is_empty() {
             self.empty_run += 1;
             if self.empty_run > MAX_EMPTY_RUN {
-                self.next = None; // stream stopped: wait for fresh packets
+                self.playing = false; // stream stopped: wait for fresh packets
                 return Playout::Idle;
             }
         }
@@ -266,5 +274,31 @@ mod tests {
         assert!(idle, "a stopped stream ends in silence");
         j.push(300, p(1));
         assert_eq!(j.pop(), Playout::Idle, "needs the prefill again");
+    }
+
+    #[test]
+    fn voice_jitter_delay_does_not_creep_over_pauses_and_network_stalls() {
+        const STALL: u32 = 5; // the network holds everything for 100 ms once a second
+        let mut j = JitterBuffer::new();
+        let (mut held, mut sent, mut played, mut deepest) = (Vec::new(), 0u32, 0u32, 0);
+        for tick in 0..170 * 20 {
+            // talk spurts with a short pause (200 ms) inside and a long one (1 s) after each
+            let t = tick % 170;
+            if t < 120 && !(60..70).contains(&t) {
+                held.push(sent);
+                sent += 1;
+            }
+            if tick % 50 >= STALL {
+                for seq in held.drain(..) {
+                    j.push(seq, p(0));
+                }
+            }
+            if matches!(j.pop(), Playout::Frame(_)) {
+                played += 1;
+            }
+            deepest = deepest.max(j.buffered());
+        }
+        assert_eq!((j.stats.late, played), (0, sent), "nothing is clipped");
+        assert!(deepest <= STALL as usize, "the delay stays at one stall, {deepest} frames waiting");
     }
 }

@@ -12,7 +12,12 @@ use lancer_core::{
 
 #[cfg(not(target_os = "android"))]
 use crate::clipboard;
-use crate::{avatar, transfers::GroupSend, App};
+use crate::{
+    chat_model::{format_time, Line},
+    i18n::tr,
+    group_send::GroupSend,
+    App,
+};
 
 /// Apply a profile change locally and announce it to peers.
 pub(crate) fn commit(app: &Rc<RefCell<App>>, engine: &Engine, f: impl FnOnce(&mut Profile)) {
@@ -25,27 +30,26 @@ pub(crate) fn commit(app: &Rc<RefCell<App>>, engine: &Engine, f: impl FnOnce(&mu
     });
 }
 
-/// Offer `path` to `peer` and show its card in the chat (progress UI follows from engine events).
-fn send_path(app: &Rc<RefCell<App>>, engine: &Engine, peer: UserId, path: std::path::PathBuf) {
+/// Offer `path` to `peer`; the `Preparing...` card `token` becomes the real card (progress UI follows from engine events).
+fn send_path(app: &Rc<RefCell<App>>, engine: &Engine, peer: UserId, path: std::path::PathBuf, token: uuid::Uuid) {
     let (app, engine) = (app.clone(), engine.clone());
     let _ = slint::spawn_local(async move {
         match engine.send_file(&peer, &path).await {
             Ok(id) => {
                 let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| "file".into());
                 let size = std::fs::metadata(&path).map(|m| m.len()).unwrap_or(0);
-                app.borrow_mut().file_offered(peer, id, name, size, path);
+                app.borrow_mut().file_offered(peer, id, name, size, path, token);
             }
             Err(e) => {
-                tracing::warn!("could not send {}: {e:#}", path.display());
-                let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| "file".into());
-                app.borrow_mut().note_local(ChatId::Direct(peer), format!("Could not send {name}: {e:#}"));
+                tracing::warn!("could not send a file: {e:#}");
+                app.borrow_mut().preparing_failed(&ChatId::Direct(peer), token, format!("{e:#}"));
             }
         }
     });
 }
 
 /// Offer `path` to everybody online in group chat `group` and show one combined card.
-fn send_path_group(app: &Rc<RefCell<App>>, engine: &Engine, group: uuid::Uuid, path: std::path::PathBuf) {
+fn send_path_group(app: &Rc<RefCell<App>>, engine: &Engine, group: uuid::Uuid, path: std::path::PathBuf, token: uuid::Uuid) {
     let members: Vec<UserId> = {
         let a = app.borrow();
         engine
@@ -56,9 +60,8 @@ fn send_path_group(app: &Rc<RefCell<App>>, engine: &Engine, group: uuid::Uuid, p
             .unwrap_or_default()
     };
     if members.is_empty() {
-        tracing::warn!("nobody is online in the group chat: {} not sent", path.display());
-        let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| "file".into());
-        app.borrow_mut().note_local(ChatId::GroupChat(group), format!("Nobody is online in this group chat: {name} was not sent"));
+        tracing::warn!("nobody is online in the group chat: file not sent");
+        app.borrow_mut().preparing_failed(&ChatId::GroupChat(group), token, tr("nobody is online in this group chat"));
         return;
     }
     let (app, engine) = (app.clone(), engine.clone());
@@ -67,27 +70,54 @@ fn send_path_group(app: &Rc<RefCell<App>>, engine: &Engine, group: uuid::Uuid, p
         let offers = results.into_iter().map(|(p, r)| (p, r.map_err(|e| format!("{e:#}")))).collect();
         let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| "file".into());
         let size = std::fs::metadata(&path).map(|m| m.len()).unwrap_or(0);
-        app.borrow_mut().group_file_offered(GroupSend::new(group, name, size, path, offers), share);
+        app.borrow_mut().group_file_offered(GroupSend::new(group, name, size, path, offers), share, token);
     });
 }
 
 /// A file the person picked: an image becomes the avatar, anything else is offered to the open chat.
 pub(crate) fn use_picked(app: &Rc<RefCell<App>>, engine: &Engine, image: bool, path: std::path::PathBuf) {
     if image {
-        match std::fs::read(&path).map_err(anyhow::Error::from).and_then(|b| avatar::process(&b)) {
-            Ok(png) => commit(app, engine, |p| p.avatar = Some(png)),
-            Err(e) => tracing::warn!("could not use {}: {e:#}", path.display()),
+        let note = |text: String| {
+            if let Some(ui) = app.borrow().ui.upgrade() {
+                ui.set_avatar_note(text.into());
+            }
+        };
+        match std::fs::read(&path).map_err(anyhow::Error::from).and_then(|b| lancer_core::avatar::process(&b)) {
+            Ok(png) => {
+                note(String::new());
+                commit(app, engine, |p| p.avatar = Some(png));
+            }
+            Err(e) => {
+                tracing::warn!("could not use a file: {e:#}");
+                note(tr("This file cannot be used as a picture."));
+            }
         }
-    } else if let Some(chat) = app.borrow().selected.clone() {
-        send_to_chat(app, engine, chat, path);
+    } else {
+        // its own statement: a borrow in the `if let` would still be held while `send_to_chat` borrows mutably
+        let chat = app.borrow().selected.clone();
+        if let Some(chat) = chat {
+            if path.is_dir() {
+                let note = Line::system_note(tr("Folders can't be sent"), format_time(chrono::Local::now()));
+                app.borrow_mut().add_line(chat, note);
+                return;
+            }
+            send_to_chat(app, engine, chat, path);
+        }
     }
 }
 
-/// Send `path` to the open chat: one person, or everybody online in a group chat.
+/// Send `path` to the open chat: one person, or everybody online in a group chat. Its card shows `Preparing...` at once.
 fn send_to_chat(app: &Rc<RefCell<App>>, engine: &Engine, chat: ChatId, path: std::path::PathBuf) {
+    let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| "file".into());
+    let token = app.borrow_mut().file_preparing(chat.clone(), name);
+    send_prepared(app, engine, chat, path, token);
+}
+
+/// Send `path` for the `Preparing...` card `token` of `chat`.
+fn send_prepared(app: &Rc<RefCell<App>>, engine: &Engine, chat: ChatId, path: std::path::PathBuf, token: uuid::Uuid) {
     match chat {
-        ChatId::Direct(peer) => send_path(app, engine, peer, path),
-        ChatId::GroupChat(group) => send_path_group(app, engine, group, path),
+        ChatId::Direct(peer) => send_path(app, engine, peer, path, token),
+        ChatId::GroupChat(group) => send_path_group(app, engine, group, path, token),
     }
 }
 
@@ -100,22 +130,31 @@ pub(crate) fn paste_clipboard(app: &Rc<RefCell<App>>, engine: &Engine) -> bool {
         return false;
     }
     let Some(chat) = app.borrow().selected.clone() else { return true };
-    let paths = match clip {
-        clipboard::Clip::Files(files) => files,
-        clipboard::Clip::Image { width, height, rgba } => {
-            let cache = lancer_core::dirs::DataDirs::new(&app.borrow().dir).cache();
-            match clipboard::save_snippet(&cache, chrono::Local::now(), width, height, rgba) {
-                Ok(p) => vec![p],
-                Err(e) => {
-                    lancer_core::debuglog::warn(format!("pasted image not saved: {e:#}"));
-                    vec![]
-                }
+    match clip {
+        clipboard::Clip::Files(files) => {
+            for path in files {
+                send_to_chat(app, engine, chat.clone(), path);
             }
         }
-        _ => vec![],
-    };
-    for path in paths {
-        send_to_chat(app, engine, chat.clone(), path);
+        clipboard::Clip::Image { width, height, rgba } => {
+            // the card shows `Preparing...` now; the PNG is written on a worker thread
+            let now = chrono::Local::now();
+            let cache = lancer_core::dirs::DataDirs::new(&app.borrow().dir).cache();
+            let token = app.borrow_mut().file_preparing(chat.clone(), format!("{}.png", clipboard::snippet_stem(now)));
+            let (app, engine) = (app.clone(), engine.clone());
+            let _ = slint::spawn_local(async move {
+                let saved = tokio::task::spawn_blocking(move || clipboard::save_snippet(&cache, now, width, height, rgba)).await;
+                match saved {
+                    Ok(Ok(path)) => send_prepared(&app, &engine, chat, path, token),
+                    Ok(Err(e)) => {
+                        lancer_core::debuglog::warn(format!("pasted image not saved: {e:#}"));
+                        app.borrow_mut().preparing_failed(&chat, token, format!("{e:#}"));
+                    }
+                    Err(e) => app.borrow_mut().preparing_failed(&chat, token, format!("{e}")),
+                }
+            });
+        }
+        _ => {}
     }
     true
 }

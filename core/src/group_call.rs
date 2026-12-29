@@ -1,9 +1,8 @@
-//! Group call plan: who is in the call and which audio links exist. Pure (no network, no clock).
+//! Group call plan: who is in the call. Pure (no network, no clock).
 //!
 //! Full mesh: every participant has one audio link to every other participant, so at most
-//! `MAX_PARTICIPANTS` can be in a call (that is 28 links). Each link has one side that starts the
-//! setup, so two members never try to connect to each other at the same time: the smaller `UserId`
-//! (`Link::initiator`). Joining and leaving return exactly the links that appear or disappear.
+//! `MAX_PARTICIPANTS` can be in a call (that is 28 links). The smaller `UserId` of a pair starts the
+//! setup (`engine/group_calls`), so two members never try to connect to each other at the same time.
 //!
 //! `GroupCallMachine` (below) is the group counterpart of `CallMachine`: one group call at a time,
 //! every method returns the `GroupCallAction`s the engine must carry out. It does not know group
@@ -15,35 +14,6 @@ use crate::{identity::UserId, protocol::GroupCallSignal};
 
 /// Largest group call (full mesh: n * (n - 1) / 2 links).
 pub const MAX_PARTICIPANTS: usize = 8;
-
-/// One audio link between two participants.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Link {
-    /// The side that starts the setup (the smaller `UserId`).
-    pub initiator: UserId,
-    pub other: UserId,
-}
-
-impl Link {
-    pub fn new(a: UserId, b: UserId) -> Link {
-        if a <= b {
-            Link { initiator: a, other: b }
-        } else {
-            Link { initiator: b, other: a }
-        }
-    }
-
-    /// The other end of the link as seen from `me` (`None` if `me` is not on it).
-    pub fn peer_of(&self, me: &UserId) -> Option<&UserId> {
-        if *me == self.initiator {
-            Some(&self.other)
-        } else if *me == self.other {
-            Some(&self.initiator)
-        } else {
-            None
-        }
-    }
-}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum JoinError {
@@ -89,25 +59,22 @@ impl GroupCallPlan {
         self.participants.len() >= MAX_PARTICIPANTS
     }
 
-    /// `id` joins. Returns the new links (one to every participant who was already there).
-    pub fn join(&mut self, id: UserId) -> Result<Vec<Link>, JoinError> {
+    /// `id` joins.
+    pub fn join(&mut self, id: UserId) -> Result<(), JoinError> {
         if self.contains(&id) {
             return Err(JoinError::AlreadyIn);
         }
         if self.is_full() {
             return Err(JoinError::Full);
         }
-        let new = self.participants.iter().map(|p| Link::new(id.clone(), p.clone())).collect();
         self.participants.push(id);
-        Ok(new)
+        Ok(())
     }
 
-    /// `id` leaves. Returns the links that are gone (empty if `id` was not in the call).
-    pub fn leave(&mut self, id: &UserId) -> Vec<Link> {
-        let Some(at) = self.participants.iter().position(|p| p == id) else { return vec![] };
-        self.participants.remove(at);
+    /// `id` leaves (nothing happens if `id` is not in the call).
+    pub fn leave(&mut self, id: &UserId) {
+        self.participants.retain(|p| p != id);
         self.video.retain(|v| v != id);
-        self.participants.iter().map(|p| Link::new(id.clone(), p.clone())).collect()
     }
 
     /// Set `id`'s video flag. Returns whether it changed (false for strangers and repeats).
@@ -131,25 +98,6 @@ impl GroupCallPlan {
     pub fn members(&self) -> Vec<Participant> {
         self.participants.iter().map(|p| Participant { id: p.clone(), video: self.has_video(p) }).collect()
     }
-
-    /// The links `me` has: one to each other participant (empty if `me` is not in the call).
-    pub fn links_of(&self, me: &UserId) -> Vec<Link> {
-        if !self.contains(me) {
-            return vec![];
-        }
-        self.participants.iter().filter(|p| *p != me).map(|p| Link::new(me.clone(), p.clone())).collect()
-    }
-
-    /// Every link of the call, each once, in join order of the later member.
-    pub fn links(&self) -> Vec<Link> {
-        let mut out = Vec::new();
-        for (i, a) in self.participants.iter().enumerate() {
-            for b in &self.participants[..i] {
-                out.push(Link::new(a.clone(), b.clone()));
-            }
-        }
-        out
-    }
 }
 
 /// What the engine must do after a `GroupCallMachine` step.
@@ -158,7 +106,7 @@ pub enum GroupCallAction {
     Send { to: UserId, group: Uuid, signal: GroupCallSignal },
     /// We are in the call now.
     Started { group: Uuid },
-    /// `peer` is in the call: set up the audio link (see `Link`).
+    /// `peer` is in the call: set up the audio link.
     PeerJoined { group: Uuid, peer: UserId },
     /// `peer` is gone: drop the audio link.
     PeerLeft { group: Uuid, peer: UserId },
@@ -242,7 +190,7 @@ impl GroupCallMachine {
         let tell_video = |to: &UserId| (self.video).then(|| GroupCallAction::Send { to: to.clone(), group, signal: GroupCallSignal::Video { on: true } });
         match signal {
             GroupCallSignal::Join => match plan.join(peer.clone()) {
-                Ok(_) => {
+                Ok(()) => {
                     let mut out = vec![
                         GroupCallAction::PeerJoined { group, peer: peer.clone() },
                         GroupCallAction::Send { to: peer.clone(), group, signal: GroupCallSignal::Here },
@@ -255,7 +203,7 @@ impl GroupCallMachine {
                 Err(JoinError::Full) => vec![],
             },
             GroupCallSignal::Here => match plan.join(peer.clone()) {
-                Ok(_) => {
+                Ok(()) => {
                     let mut out = vec![GroupCallAction::PeerJoined { group, peer: peer.clone() }];
                     out.extend(tell_video(&peer));
                     out
@@ -322,67 +270,19 @@ mod tests {
     }
 
     #[test]
-    fn link_initiator_is_the_smaller_id_from_either_side() {
-        let (a, b) = (Link::new(u("amy"), u("bob")), Link::new(u("bob"), u("amy")));
-        assert_eq!(a, b);
-        assert_eq!((a.initiator.clone(), a.other.clone()), (u("amy"), u("bob")));
-        assert_eq!(a.peer_of(&u("amy")), Some(&u("bob")));
-        assert_eq!(a.peer_of(&u("bob")), Some(&u("amy")));
-        assert_eq!(a.peer_of(&u("cy")), None);
-    }
-
-    #[test]
-    fn join_returns_one_new_link_per_existing_participant() {
-        let mut p = GroupCallPlan::new();
-        assert!(p.join(u("amy")).unwrap().is_empty());
-        assert_eq!(p.join(u("bob")).unwrap().len(), 1);
-        assert_eq!(p.join(u("cy")).unwrap().len(), 2);
-        assert_eq!(p.participants(), &[u("amy"), u("bob"), u("cy")]);
-    }
-
-    #[test]
-    fn full_mesh_link_count_and_limit() {
+    fn people_are_kept_in_join_order_and_a_ninth_is_refused() {
         let mut p = GroupCallPlan::new();
         for i in 0..MAX_PARTICIPANTS {
             p.join(u(&format!("p{i}"))).unwrap();
         }
         assert!(p.is_full());
-        assert_eq!(p.links().len(), MAX_PARTICIPANTS * (MAX_PARTICIPANTS - 1) / 2);
-        assert_eq!(p.join(u("extra")), Err(JoinError::Full));
-        assert_eq!(p.join(u("p0")), Err(JoinError::AlreadyIn), "already in wins over the size limit");
-    }
-
-    #[test]
-    fn eight_people_make_28_links_and_a_ninth_is_refused() {
-        let mut p = GroupCallPlan::new();
-        for i in 0..8 {
-            p.join(u(&format!("p{i}"))).unwrap();
-        }
-        assert_eq!(p.links().len(), 28);
         assert_eq!(p.join(u("ninth")), Err(JoinError::Full));
+        assert_eq!(p.join(u("p0")), Err(JoinError::AlreadyIn), "already in wins over the size limit");
         // a free place appears when somebody leaves
-        assert_eq!(p.leave(&u("p3")).len(), 7);
-        assert_eq!(p.join(u("ninth")).unwrap().len(), 7);
-        assert_eq!(p.links().len(), 28);
-    }
-
-    #[test]
-    fn leave_returns_exactly_the_gone_links() {
-        let mut p = plan_of(&["amy", "bob", "cy"]);
-        let gone = p.leave(&u("bob"));
-        assert_eq!(gone.len(), 2);
-        assert!(gone.iter().all(|l| l.peer_of(&u("bob")).is_some()));
-        assert_eq!(p.links(), vec![Link::new(u("cy"), u("amy"))]);
-        assert!(p.leave(&u("bob")).is_empty(), "leaving twice does nothing");
-        assert!(p.leave(&u("zed")).is_empty());
-    }
-
-    #[test]
-    fn links_of_lists_one_link_per_other_participant() {
-        let p = plan_of(&["amy", "bob", "cy"]);
-        assert_eq!(p.links_of(&u("bob")).len(), 2);
-        assert!(p.links_of(&u("zed")).is_empty(), "not in the call");
-        assert!(plan_of(&["amy"]).links_of(&u("amy")).is_empty());
+        p.leave(&u("p3"));
+        p.join(u("ninth")).unwrap();
+        assert_eq!(p.participants().last(), Some(&u("ninth")));
+        assert!(!p.contains(&u("p3")));
     }
 
     #[test]

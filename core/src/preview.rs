@@ -3,13 +3,13 @@
 //! lossy WebP at `QUALITY`. The WebP bytes travel as they are in the file request (the wire protocol
 //! is binary).
 //!
-//! Only formats this build can decode get a preview: pictures (PNG, JPEG, WebP) and videos with H.264
-//! in an MP4/MOV container (the first picture, decoded with openh264; no ffmpeg). Any other file gets
+//! Only formats this build can decode get a preview: pictures (PNG, JPEG, WebP, BMP, GIF; a GIF shows its first frame) and videos (the first picture, no ffmpeg): H.264
+//! in MP4/MOV or MKV/WebM (openh264) and VP8/VP9 in MKV/WebM (libvpx). Any other file gets
 //! none.
 
 use std::{io::Cursor, path::Path};
 
-use image::{imageops::FilterType, DynamicImage, ImageFormat, ImageReader, Limits};
+use image::{imageops::FilterType, DynamicImage, ImageDecoder, ImageFormat, ImageReader, Limits};
 
 /// The longest side of a preview, in pixels.
 pub const MAX_SIDE: u32 = 100;
@@ -33,7 +33,7 @@ pub enum MediaKind {
 pub fn media_kind(file_name: &str) -> Option<MediaKind> {
     let ext = file_name.rsplit_once('.')?.1.to_ascii_lowercase();
     match ext.as_str() {
-        "png" | "jpg" | "jpeg" | "webp" => Some(MediaKind::Image),
+        "png" | "jpg" | "jpeg" | "webp" | "bmp" | "gif" => Some(MediaKind::Image),
         "mp4" | "m4v" | "mov" | "mkv" | "webm" | "avi" | "wmv" => Some(MediaKind::Video),
         _ => None,
     }
@@ -50,7 +50,7 @@ pub fn fit(w: u32, h: u32) -> (u32, u32) {
     (scale(w), scale(h))
 }
 
-/// The preview (WebP bytes) of the picture in `bytes`; `None` when it cannot be decoded or the result
+/// The preview (WebP bytes) of the picture in `bytes`, turned as its EXIF orientation says; `None` when it cannot be decoded or the result
 /// is bigger than `MAX_BYTES`.
 pub fn image_preview(bytes: &[u8]) -> Option<Vec<u8>> {
     let mut reader = ImageReader::new(Cursor::new(bytes)).with_guessed_format().ok()?;
@@ -58,8 +58,14 @@ pub fn image_preview(bytes: &[u8]) -> Option<Vec<u8>> {
     limits.max_image_width = Some(MAX_INPUT_SIDE);
     limits.max_image_height = Some(MAX_INPUT_SIDE);
     limits.max_alloc = Some(MAX_INPUT_ALLOC);
-    reader.limits(limits);
-    let img = reader.decode().ok()?;
+    reader.limits(limits.clone());
+    let mut decoder = reader.into_decoder().ok()?;
+    // unlike `decode`, `into_decoder` does not count the pixel buffer against `max_alloc`
+    limits.reserve(decoder.total_bytes()).ok()?;
+    decoder.set_limits(limits).ok()?;
+    let orientation = decoder.orientation().ok()?;
+    let mut img = DynamicImage::from_decoder(decoder).ok()?;
+    img.apply_orientation(orientation);
     encode_small(&img)
 }
 
@@ -71,10 +77,19 @@ fn encode_small(img: &DynamicImage) -> Option<Vec<u8>> {
     (webp.len() <= MAX_BYTES).then(|| webp.to_vec())
 }
 
+/// The preview of the first picture of the video file at `path`: MKV/WebM (VP8, VP9 or H.264) or MP4/MOV
+/// (H.264), chosen by the file's extension. `None` for anything else.
+pub fn video_preview(path: &Path) -> Option<Vec<u8>> {
+    match path.extension()?.to_str()?.to_ascii_lowercase().as_str() {
+        "mkv" | "webm" => mkv_preview(path),
+        _ => mp4_preview(path),
+    }
+}
+
 /// The preview of the first picture of the video file at `path`: H.264 in an MP4/MOV container, read
 /// from the file without loading it whole. `None` for anything else (other codecs, other containers,
 /// damaged files).
-pub fn video_preview(path: &Path) -> Option<Vec<u8>> {
+fn mp4_preview(path: &Path) -> Option<Vec<u8>> {
     use mp4::{MediaType, Mp4Reader, TrackType};
     use openh264::{decoder::Decoder, formats::YUVSource};
 
@@ -115,6 +130,114 @@ pub fn video_preview(path: &Path) -> Option<Vec<u8>> {
         }
     }
     None
+}
+
+/// The first picture of an MKV/WebM file: a VP8 track is decoded with the call codec, an H.264 track
+/// with openh264 (parameter sets from its `avcC` CodecPrivate). `None` for other codecs or damage.
+fn mkv_preview(path: &Path) -> Option<Vec<u8>> {
+    use matroska_demuxer::{Frame, MatroskaFile, TrackType};
+
+    let file = std::fs::File::open(path).ok()?;
+    let mut mkv = MatroskaFile::open(std::io::BufReader::new(file)).ok()?;
+    let (track, codec, private) = {
+        let t = mkv.tracks().iter().find(|t| t.track_type() == TrackType::Video)?;
+        (t.track_number().get(), t.codec_id().to_string(), t.codec_private().map(<[u8]>::to_vec))
+    };
+    let mut frame = Frame::default();
+    let mut budget = MAX_SAMPLES * 10; // frames of every track read at most (audio is mixed in)
+    match codec.as_str() {
+        "V_VP8" | "V_VP9" => {
+            use crate::video::codec::Decoder;
+            let mut decoder = if codec == "V_VP9" { Decoder::new_vp9() } else { Decoder::new() }.ok()?;
+            for _ in 0..MAX_SAMPLES {
+                next_track_frame(&mut mkv, &mut frame, track, &mut budget)?;
+                match decoder.decode(&frame.data) {
+                    Ok(Some(pic)) => {
+                        let rgb = pic.to_frame().ok()?;
+                        let img = image::RgbImage::from_raw(rgb.width(), rgb.height(), rgb.rgb().to_vec())?;
+                        return encode_small(&DynamicImage::ImageRgb8(img));
+                    }
+                    Ok(None) => continue,
+                    Err(_) => return None,
+                }
+            }
+            None
+        }
+        "V_MPEG4/ISO/AVC" => {
+            let sets = avcc_parameter_sets(&private?)?;
+            let mut decoder = openh264::decoder::Decoder::new().ok()?;
+            decoder.decode(&sets).ok()?; // no picture yet
+            for _ in 0..MAX_SAMPLES {
+                next_track_frame(&mut mkv, &mut frame, track, &mut budget)?;
+                let mut annexb = Vec::with_capacity(frame.data.len() + 16);
+                if !avcc_to_annexb(&frame.data, &mut annexb) {
+                    return None;
+                }
+                match decoder.decode(&annexb) {
+                    Ok(Some(yuv)) => return encode_small(&yuv_image(&yuv)?),
+                    Ok(None) => continue,
+                    Err(_) => return None,
+                }
+            }
+            None
+        }
+        _ => None,
+    }
+}
+
+/// Reads frames into `frame` until one of `track` comes; `None` at the end of the file or when the
+/// `budget` of frames read is used up.
+fn next_track_frame<R: std::io::Read + std::io::Seek>(
+    mkv: &mut matroska_demuxer::MatroskaFile<R>,
+    frame: &mut matroska_demuxer::Frame,
+    track: u64,
+    budget: &mut u32,
+) -> Option<()> {
+    while *budget > 0 {
+        *budget -= 1;
+        if !mkv.next_frame(frame).ok()? {
+            return None;
+        }
+        if frame.track == track {
+            return Some(());
+        }
+    }
+    None
+}
+
+/// The parameter sets (SPS, PPS) of an `avcC` record behind start codes. `None` when the record is
+/// damaged or its sample length size is not 4 (what `avcc_to_annexb` reads).
+fn avcc_parameter_sets(avcc: &[u8]) -> Option<Vec<u8>> {
+    if avcc.len() < 7 || avcc[0] != 1 || avcc[4] & 3 != 3 {
+        return None;
+    }
+    let mut out = Vec::new();
+    let mut at = 5;
+    let mut counts = [(avcc[at] & 0x1f) as usize, 0];
+    at += 1;
+    for round in 0..2 {
+        if round == 1 {
+            counts[1] = *avcc.get(at)? as usize;
+            at += 1;
+        }
+        for _ in 0..counts[round] {
+            let len = u16::from_be_bytes([*avcc.get(at)?, *avcc.get(at + 1)?]) as usize;
+            at += 2;
+            out.extend_from_slice(&START_CODE);
+            out.extend_from_slice(avcc.get(at..at + len)?);
+            at += len;
+        }
+    }
+    Some(out)
+}
+
+/// An openh264 picture as an RGB image.
+fn yuv_image(yuv: &openh264::decoder::DecodedYUV<'_>) -> Option<DynamicImage> {
+    use openh264::formats::YUVSource;
+    let (w, h) = yuv.dimensions();
+    let mut rgb = vec![0u8; w * h * 3];
+    yuv.write_rgb8(&mut rgb);
+    Some(DynamicImage::ImageRgb8(image::RgbImage::from_raw(w as u32, h as u32, rgb)?))
 }
 
 const START_CODE: [u8; 4] = [0, 0, 0, 1];

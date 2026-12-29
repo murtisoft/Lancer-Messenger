@@ -8,7 +8,8 @@ component CreditsRow inherits Rectangle {
     in property <string> license;
     in property <bool> head: false;
 
-    HorizontalLayout {
+    preferred-height: Theme.snap-up(cells.preferred-height);   // a wrapped text row is a fraction of a pixel high otherwise
+    cells := HorizontalLayout {
         padding-top: Theme.space-sm;
         padding-bottom: Theme.space-sm;
         spacing: Theme.space-md;
@@ -32,7 +33,7 @@ component CreditsRow inherits Rectangle {
 
 export component Credits inherits Rectangle {
     callback back();
-    property <length> col-w: min(self.width - 2 * Theme.space-md, 640px);
+    property <length> col-w: Theme.snap(min(self.width - 2 * Theme.space-md, 640px));
     background: Theme.bg-chat;
     TouchArea { }   // keeps clicks off the page behind
 
@@ -60,8 +61,8 @@ export component Credits inherits Rectangle {
         viewport-height: table.preferred-height + Theme.space-xl;
 
         table := VerticalLayout {
-            x: (root.width - root.col-w) / 2;
-            y: 0;
+            x: Theme.snap((root.width - root.col-w) / 2);
+            y: Theme.snap(flick.viewport-y) - flick.viewport-y;   // whole-pixel scroll offset
             width: root.col-w;
 
             CreditsRow { head: true; name: "Library"; use: "Used for"; license: "License"; }

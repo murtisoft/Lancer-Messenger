@@ -56,11 +56,6 @@ impl MicTest {
         Ok(MicTest { mic, meter: Meter::default(), last: Instant::now() })
     }
 
-    /// Name of the device that is really open.
-    pub fn device_name(&self) -> &str {
-        &self.mic.device_name
-    }
-
     /// The device failed (unplugged): the test should be stopped.
     pub fn has_failed(&self) -> bool {
         self.mic.has_failed()

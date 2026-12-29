@@ -1,8 +1,9 @@
+import { Tr } from "tr.slint";
 import { Icons } from "icons.slint";
 import { Theme } from "theme.slint";
 import { PickerRow } from "types.slint";
 import { Avatar } from "avatar.slint";
-import { Scrollbar } from "controls.slint";
+import { FilledButton, KeyFocus, Scrollbar, SmallButton } from "controls.slint";
 
 // Tri-state checkbox: 0 unchecked, 1 partial (some of a role), 2 checked.
 component Check inherits Rectangle {
@@ -33,8 +34,8 @@ component Check inherits Rectangle {
 // hierarchy with an "Everyone" box and one box per grouping. Rust owns the check state and sends the
 // rows (`PickerRow`: kind 0 everyone, 1 grouping, 2 peer); `toggled(i)` says which row was clicked.
 export component GroupChatPicker inherits Rectangle {
-    in property <string> title: "New group chat";
-    in property <string> action: "Create";
+    in property <string> title: Tr.t("New group chat", @tr("New group chat"));
+    in property <string> action: Tr.t("Create", @tr("Create"));
     in property <[PickerRow]> rows;
     in property <int> count;
     // Button row: buttons are 32 px high, 44 px on touch screens (the layout padding is 16 px).
@@ -56,19 +57,21 @@ export component GroupChatPicker inherits Rectangle {
         Text {
             x: Theme.space-lg;
             y: 0;
+            width: Math.max(0px, count-text.x - self.x - Theme.space-md);
             height: parent.height;
+            overflow: elide;
             text: root.title;
             color: Theme.text-primary;
             font-size: Theme.font-lg;
             font-weight: 700;
             vertical-alignment: center;
         }
-        Text {
+        count-text := Text {
             x: parent.width - self.width - Theme.space-lg;
             y: 0;
-            width: 160px;
+            width: self.preferred-width;
             height: parent.height;
-            text: root.count + " selected";
+            text: Tr.f("{} selected", @tr("{} selected", root.count), root.count);
             color: Theme.text-secondary;
             font-size: Theme.font-sm;
             horizontal-alignment: right;
@@ -90,7 +93,7 @@ export component GroupChatPicker inherits Rectangle {
             y: 0;
             width: parent.width;
             height: parent.height;
-            text: "No one is online right now.";
+            text: Tr.t("No one is online right now.", @tr("No one is online right now."));
             color: Theme.text-muted;
             font-size: Theme.font-sm;
             horizontal-alignment: center;
@@ -98,11 +101,18 @@ export component GroupChatPicker inherits Rectangle {
         }
         pick-flick := Flickable {
             width: parent.width - 12px;
+            viewport-width: self.width;
             viewport-height: rows-box.preferred-height + Theme.space-lg;
             rows-box := VerticalLayout {
                 padding: Theme.space-md;
                 spacing: 2px;
-                for r[i] in root.rows: Rectangle {
+                for r[i] in root.rows: row := Rectangle {
+                    accessible-role: checkbox;
+                    accessible-label: r.name;
+                    accessible-checkable: true;
+                    accessible-checked: r.locked || r.state == 2;
+                    accessible-enabled: !r.locked;
+                    accessible-action-default => { if (!r.locked) { root.toggled(i); } }
                     height: r.kind == 1 || Theme.touch ? 44px : 40px;
                     border-radius: Theme.radius-md;
                     background: row-touch.has-hover && !r.locked ? Theme.bg-hover : transparent;
@@ -111,7 +121,6 @@ export component GroupChatPicker inherits Rectangle {
                         padding-left: Theme.space-md + r.kind * Theme.space-xl;
                         padding-right: Theme.space-md;
                         spacing: Theme.space-md;
-                        alignment: start;
                         VerticalLayout {
                             alignment: center;
                             Check { state: r.locked ? 2 : r.state; dim: r.locked; }
@@ -126,12 +135,22 @@ export component GroupChatPicker inherits Rectangle {
                             }
                         }
                         Text {
+                            horizontal-stretch: 1;   // takes the rest of the row, so a long name elides
                             vertical-alignment: center;
                             overflow: elide;
-                            text: r.locked ? r.name + "  (member)" : r.name;
+                            text: r.locked ? Tr.f("{}  (member)", @tr("{}  (member)", r.name), r.name) : r.name;
                             color: Theme.text-primary;
                             font-size: r.kind == 2 ? Theme.font-sm : Theme.font-md;
                             font-weight: r.kind == 2 ? 400 : 700;
+                        }
+                    }
+                    KeyFocus {
+                        border-radius: row.border-radius;
+                        enabled: !r.locked;
+                        activate => { root.toggled(i); }
+                        // Tab to a row out of view scrolls it in
+                        focus-gained => {
+                            pick-flick.viewport-y = Math.min(0px, Math.max(-row.y, Math.min(pick-flick.viewport-y, pick-flick.height - row.y - row.height)));
                         }
                     }
                     row-touch := TouchArea { enabled: !r.locked; clicked => { root.toggled(i); } }
@@ -159,20 +178,8 @@ export component GroupChatPicker inherits Rectangle {
             padding: Theme.space-lg;
             spacing: Theme.space-sm;
             alignment: end;
-            Rectangle {
-                width: 90px;
-                border-radius: Theme.radius-md;
-                background: cancel-touch.has-hover ? Theme.bg-hover : transparent;
-                Text { x: 0; y: 0; width: parent.width; height: parent.height; text: "Cancel"; color: Theme.text-secondary; font-size: Theme.font-sm; horizontal-alignment: center; vertical-alignment: center; }
-                cancel-touch := TouchArea { clicked => { root.cancel(); } }
-            }
-            Rectangle {
-                width: 150px;
-                border-radius: Theme.radius-md;
-                background: root.can-create ? (create-touch.has-hover ? Theme.accent-hover : Theme.accent) : Theme.bg-input;
-                Text { x: 0; y: 0; width: parent.width; height: parent.height; text: root.action; color: root.can-create ? Theme.text-on-accent : Theme.text-muted; font-size: Theme.font-sm; font-weight: 700; horizontal-alignment: center; vertical-alignment: center; }
-                create-touch := TouchArea { enabled: root.can-create; clicked => { root.create(); } }
-            }
+            SmallButton { height: Theme.touch ? 44px : 32px; min-size: 90px; label: Tr.t("Cancel", @tr("Cancel")); clicked => { root.cancel(); } }
+            FilledButton { min-size: 150px; tint: Theme.accent; label: root.action; enabled: root.can-create; clicked => { root.create(); } }
         }
     }
 }

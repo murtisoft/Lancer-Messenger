@@ -2,10 +2,11 @@ import { Theme } from "theme.slint";
 import { Avatar } from "avatar.slint";
 import { CallTile } from "types.slint";
 
-// The picture part of every call, audio or video, 1:1 or group chat: one tile per participant (us
-// included), up to 8, laid out 1 x 2, 2 x 2, then 2 rows x 4 columns (on a narrow screen, under
-// 480px: 1 column for one tile, else 2 columns x up to 4 rows). A tile shows the person's video
-// while they send one and their avatar otherwise. Rust fills `tiles` (see `calls.rs`).
+// The picture part of a call, 1:1 or group chat, shown only while someone in it sends video (an
+// audio-only call has just the call bar): one tile per participant (us included), up to 8, laid
+// out 1 x 2, 2 x 2, then 2 rows x 4 columns (on a narrow screen, under 480px: 1 column for one
+// tile, else 2 columns x up to 4 rows). A tile shows the person's video while they send one and
+// their avatar otherwise. Rust fills `tiles` (see `calls.rs`).
 export component CallGrid inherits Rectangle {
     in property <[CallTile]> tiles;
 
@@ -54,7 +55,7 @@ export component CallGrid inherits Rectangle {
             Rectangle {
                 x: Theme.space-sm;
                 y: parent.height - self.height - Theme.space-sm;
-                width: Math.ceil(label.preferred-width / 1px) * 1px + 2 * Theme.space-sm;
+                width: Math.min(Math.ceil(label.preferred-width / 1px) * 1px + 2 * Theme.space-sm, parent.width - 2 * Theme.space-sm);
                 height: Math.ceil(label.preferred-height / 1px) * 1px + Theme.space-xs;
                 border-radius: Theme.radius-md;
                 background: Theme.scrim;
@@ -64,6 +65,8 @@ export component CallGrid inherits Rectangle {
                     font-size: Theme.font-sm;
                     x: Theme.space-sm;
                     y: Theme.space-xs / 2;
+                    width: parent.width - 2 * Theme.space-sm;
+                    overflow: elide;
                 }
             }
         }

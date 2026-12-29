@@ -84,19 +84,24 @@ pub struct Settings {
     pub devices: DevicePrefs,
     /// Android: keep a quiet notification and the app alive with the screen off.
     pub keep_running: bool,
+    /// Interface language: "" = the system's, otherwise a code (`en` or a bundled language, see `i18n::available`).
+    pub language: String,
     /// Desktop: the window as it was left (`None` until first seen).
     pub window: Option<WindowGeometry>,
 }
 
 impl Default for Settings {
     fn default() -> Self {
-        Settings { status: Status::Online, role: None, display_name: String::new(), sound: true, volume: 1.0, keys: Keybinds::default(), mic_mode: 0, devices: DevicePrefs::default(), keep_running: true, window: None }
+        Settings { status: Status::Online, role: None, display_name: String::new(), sound: true, volume: 1.0, keys: Keybinds::default(), mic_mode: 0, devices: DevicePrefs::default(), keep_running: true, language: String::new(), window: None }
     }
 }
 
 impl Settings {
     /// Volume forced into range (a hand-edited file may hold anything, even NaN).
     fn sanitized(mut self) -> Self {
+        if self.language != "en" && !crate::i18n::available().contains(&self.language.as_str()) {
+            self.language.clear();
+        }
         self.volume = if self.volume.is_finite() { self.volume.clamp(0.0, 1.0) } else { 1.0 };
         self.keys = self.keys.sanitized();
         self.devices = self.devices.sanitized();
@@ -271,7 +276,7 @@ mod keys_tests {
         let id = UserId("me@t".into());
         let mut keys = Keybinds::default();
         keys.set(crate::keybinds::Action::Mic, "F8");
-        keys.clear(crate::keybinds::Action::Camera);
+        keys.set(crate::keybinds::Action::Camera, "");
         let s = Settings { keys, mic_mode: 1, ..Settings::default() };
         save(&d, &id, "Me", &s, None).unwrap();
         let back = load(&d, &id).0;

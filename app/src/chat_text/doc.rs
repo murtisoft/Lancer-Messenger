@@ -13,7 +13,6 @@ pub enum Kind {
     GutterTime,
     Body,
     System,
-    Link,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -39,6 +38,7 @@ pub struct Selection {
 }
 
 impl Selection {
+    #[cfg(test)]
     pub fn new(at: Pos) -> Self {
         Self { anchor: at, focus: at }
     }

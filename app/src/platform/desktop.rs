@@ -4,9 +4,11 @@ use std::{io, path::{Path, PathBuf}};
 
 use crate::settings::WindowGeometry;
 
+use super::{NotifyChannel, Permission};
+
 thread_local! {
     /// Makes a dialog owned by the main window (UI thread only).
-    static DIALOG: std::cell::RefCell<Option<Box<dyn Fn() -> rfd::FileDialog>>> = const { std::cell::RefCell::new(None) };
+    static DIALOG: std::cell::RefCell<Option<Box<dyn Fn() -> rfd::AsyncFileDialog>>> = const { std::cell::RefCell::new(None) };
 }
 
 /// Make `ui` the owner of later file dialogs, so they open over it and stay in front of it.
@@ -15,17 +17,26 @@ pub fn set_dialog_parent<C: slint::ComponentHandle + 'static>(ui: &C) {
     let weak = ui.as_weak();
     let make = move || {
         weak.upgrade()
-            .and_then(|ui| ui.window().with_winit_window(|w| rfd::FileDialog::new().set_parent(w)))
-            .unwrap_or_else(rfd::FileDialog::new)
+            .and_then(|ui| ui.window().with_winit_window(|w| rfd::AsyncFileDialog::new().set_parent(w)))
+            .unwrap_or_else(rfd::AsyncFileDialog::new)
     };
     DIALOG.with_borrow_mut(|slot| *slot = Some(Box::new(make)));
 }
 
-/// File chooser. `images_only` limits it to png/jpg/jpeg (avatar). `None` when cancelled.
-pub fn pick_file(images_only: bool) -> Option<PathBuf> {
-    let dialog = DIALOG.with_borrow(|make| make.as_ref().map_or_else(rfd::FileDialog::new, |make| make()));
+/// File chooser. `images_only` limits it to png/jpg/jpeg (avatar). Returns at once, so the UI keeps
+/// running; `done` gets the file on the UI thread, and is not called when the dialog is cancelled.
+pub fn pick_file(images_only: bool, done: impl FnOnce(PathBuf) + 'static) {
+    let dialog = DIALOG.with_borrow(|make| make.as_ref().map_or_else(rfd::AsyncFileDialog::new, |make| make()));
     let dialog = if images_only { dialog.add_filter("Images", &["png", "jpg", "jpeg"]) } else { dialog };
-    dialog.pick_file()
+    let picked = dialog.pick_file();
+    let shown = slint::spawn_local(async move {
+        if let Some(file) = picked.await {
+            done(file.path().to_path_buf());
+        }
+    });
+    if let Err(e) = shown {
+        tracing::warn!("file picker: {e}");
+    }
 }
 
 /// Open a file with the OS default program (the caller has already decided that this is safe).
@@ -38,14 +49,73 @@ pub fn open_url(target: &str) -> io::Result<()> {
     open::that_detached(target)
 }
 
-/// System notification without blocking the UI (D-Bus / OS calls can take a moment). Failures are logged only.
-pub fn notify(title: &str, body: &str) {
-    let (title, body) = (title.to_string(), body.to_string());
+/// Target of a clicked toast, until `take_open_target` collects it.
+static CLICKED: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
+
+fn clicked(target: String) {
+    *CLICKED.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(target);
+}
+
+/// System notification, on its own thread (D-Bus / OS calls can take a moment). Failures are logged only.
+/// `target` (`toast::target_key`, or empty) comes back through `take_open_target` when it is clicked.
+/// Desktop has one kind of toast, so the channel makes no difference.
+pub fn notify_for(_channel: NotifyChannel, title: &str, body: &str, target: &str) {
+    let (title, body, target) = (title.to_string(), body.to_string(), target.to_string());
     std::thread::spawn(move || {
-        if let Err(e) = notify_rust::Notification::new().appname("Lancer").summary(&title).body(&body).show() {
+        if let Err(e) = show_toast(&title, &body, target) {
             tracing::debug!("notification failed: {e}");
         }
     });
+}
+
+#[cfg(windows)]
+fn show_toast(title: &str, body: &str, target: String) -> Result<(), tauri_winrt_notification::Error> {
+    use tauri_winrt_notification::Toast;
+    Toast::new(toast_app_id().unwrap_or(Toast::POWERSHELL_APP_ID))
+        .title(title)
+        .text1(body)
+        .on_activated(move |_| {
+            clicked(target.clone());
+            Ok(())
+        })
+        .show()
+}
+
+/// Waits on this thread until the notification is clicked or closed.
+#[cfg(not(windows))]
+fn show_toast(title: &str, body: &str, target: String) -> Result<(), notify_rust::error::Error> {
+    let mut toast = notify_rust::Notification::new();
+    toast.appname("Lancer").summary(title).body(body);
+    // "default" is the click on the notification itself
+    #[cfg(target_os = "linux")]
+    toast.action("default", "Open");
+    let shown = toast.show()?;
+    #[cfg(target_os = "linux")]
+    shown.wait_for_action(|action| {
+        if action == "default" {
+            clicked(target);
+        }
+    });
+    Ok(())
+}
+
+/// Windows names a toast after its AppUserModelID, and shows PowerShell for a program without one.
+/// Registers ours (once per run, through `reg.exe`); `None` when that fails, which keeps the default.
+#[cfg(windows)]
+fn toast_app_id() -> Option<&'static str> {
+    use std::os::windows::process::CommandExt;
+    const ID: &str = "app.lancer.Lancer";
+    const NO_WINDOW: u32 = 0x0800_0000;
+    static REGISTERED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    let registered = *REGISTERED.get_or_init(|| {
+        let key = format!(r"HKCU\Software\Classes\AppUserModelId\{ID}");
+        std::process::Command::new("reg")
+            .args(["add", key.as_str(), "/v", "DisplayName", "/t", "REG_SZ", "/d", "Lancer", "/f"])
+            .creation_flags(NO_WINDOW)
+            .output()
+            .is_ok_and(|o| o.status.success())
+    });
+    registered.then_some(ID)
 }
 
 /// The window's place now; `None` while hidden or minimized, or where the OS does not tell (Wayland).
@@ -150,3 +220,70 @@ fn apply_window_icon<C: slint::ComponentHandle>(ui: &C) -> bool {
         })
         .unwrap_or(false)
 }
+
+/// Desktop pickers answer through `pick_file`, so nothing is ever waiting here.
+pub fn take_picked() -> Option<(bool, PathBuf)> {
+    None
+}
+
+/// The clicked toast's target (empty when it had no chat).
+pub fn take_open_target() -> Option<String> {
+    CLICKED.lock().unwrap_or_else(std::sync::PoisonError::into_inner).take()
+}
+
+// The rest only matters on Android.
+
+#[allow(dead_code)]
+pub fn vibrate() {}
+
+/// Desktop: `false` while minimized, which Slint still calls visible. (A hidden window says so itself;
+/// Wayland does not tell, so it counts as in front there.)
+pub fn app_in_foreground<C: slint::ComponentHandle>(ui: &C) -> bool {
+    use slint::winit_030::WinitWindowAccessor;
+    ui.window().with_winit_window(|w| w.is_minimized() != Some(true)).unwrap_or(true)
+}
+
+pub fn request_permission(_permission: Permission) {}
+
+pub fn acquire_multicast_lock() {}
+
+/// `None`: received files go to `<data dir>/downloads`.
+pub fn downloads_dir() -> Option<PathBuf> {
+    None
+}
+
+pub fn set_keep_alive(_on: bool, _microphone: bool) {}
+
+pub fn set_notification_labels(_messages: &str, _calls: &str, _background: &str, _running: &str) {}
+
+pub fn safe_insets() -> (i32, i32) {
+    (0, 0)
+}
+
+/// Windows timers tick every ~15.6 ms by default, so a 20 ms tokio interval fires late and unevenly (audible as
+/// stutter in calls). Ask for 1 ms only while a call runs, as it costs power; other systems already have fine timers.
+#[cfg(windows)]
+pub fn set_call_audio(on: bool) {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    #[link(name = "winmm")]
+    unsafe extern "system" {
+        fn timeBeginPeriod(ms: u32) -> u32;
+        fn timeEndPeriod(ms: u32) -> u32;
+    }
+    // every begin needs exactly one end, however often this is called
+    static RAISED: AtomicBool = AtomicBool::new(false);
+    if RAISED.swap(on, Ordering::SeqCst) == on {
+        return;
+    }
+    // SAFETY: plain Win32 calls without pointers
+    unsafe {
+        if on {
+            timeBeginPeriod(1);
+        } else {
+            timeEndPeriod(1);
+        }
+    }
+}
+
+#[cfg(not(windows))]
+pub fn set_call_audio(_on: bool) {}

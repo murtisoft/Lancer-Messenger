@@ -1,7 +1,7 @@
 //! The video source list of the settings page: `Still image` (a black 720p picture with the user's
 //! avatar centred; the default and always there), `Desktop 1..n`, then the webcams. Windows are not
-//! listed here (they belong to the picker of `sources.rs`). `build_device_list` is pure; the
-//! `SourceWatcher` notices plugged and unplugged screens and cameras (call `poll` about every 2 s).
+//! listed here (not offered). `build_device_list` is pure; the
+//! `SourceWatcher` notices plugged and unplugged screens and cameras (give `update` a fresh list).
 //! Fallback rule as for the microphone: a wanted source that is gone shows (and uses) `Still image`.
 
 use std::collections::HashMap;
@@ -113,28 +113,19 @@ pub struct SourcesChanged {
     pub removed: Vec<DeviceEntry>,
 }
 
-/// Remembers the last list; call `poll` every ~2 s (listing cameras can take a moment).
+/// Remembers the last list; give `update` a fresh one every ~2 s.
 #[derive(Debug)]
 pub struct SourceWatcher {
     last: Vec<DeviceEntry>,
 }
 
 impl SourceWatcher {
-    pub fn new() -> SourceWatcher {
-        SourceWatcher { last: list_devices() }
-    }
-
     /// The list as of the last look.
     pub fn list(&self) -> &[DeviceEntry] {
         &self.last
     }
 
-    /// Look at the system now; `Some` only when something changed.
-    pub fn poll(&mut self) -> Option<SourcesChanged> {
-        self.update(list_devices())
-    }
-
-    /// Like `poll` with the current list given (pure).
+    /// Compare with the current list (pure); `None` when nothing changed.
     pub fn update(&mut self, current: Vec<DeviceEntry>) -> Option<SourcesChanged> {
         if current == self.last {
             return None;
@@ -148,12 +139,6 @@ impl SourceWatcher {
     /// A watcher that starts from `list` (no system query; the first `update` fills it in).
     pub fn from_list(list: Vec<DeviceEntry>) -> SourceWatcher {
         SourceWatcher { last: list }
-    }
-}
-
-impl Default for SourceWatcher {
-    fn default() -> Self {
-        SourceWatcher::new()
     }
 }
 

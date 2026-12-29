@@ -7,6 +7,7 @@ use std::sync::OnceLock;
 
 use fontdb::{Database, Family, Query, Weight};
 use lancer_core::{
+    avatar::coverage,
     model::Profile,
     video::{
         frame::Frame,
@@ -14,10 +15,7 @@ use lancer_core::{
     },
 };
 
-use crate::{
-    avatar::coverage,
-    view_data::{initial_for, tint_for},
-};
+use crate::view_data::{initial_for, tint_for};
 
 /// Side of the generated initial avatar (the still picture shows it at 256 px).
 const SIDE: u32 = 256;
@@ -25,6 +23,7 @@ const SIDE: u32 = 256;
 const LETTER: f32 = 0.45;
 
 /// What the still picture shows for us.
+#[derive(PartialEq)]
 pub struct Look {
     avatar: Option<Vec<u8>>,
     initial: String,

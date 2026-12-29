@@ -3,7 +3,9 @@
 
 use std::cell::RefCell;
 use std::collections::HashMap;
+use std::sync::OnceLock;
 
+use cosmic_text::fontdb::Source;
 use cosmic_text::{Attrs, Buffer, Color, Family, FontSystem, Metrics, Shaping, SwashCache};
 use image::{imageops, Rgba, RgbaImage};
 
@@ -22,6 +24,23 @@ pub fn emoji_families() -> &'static [&'static str] {
     }
 }
 
+/// Samsung phones: their own emoji font, preferred because the system Noto one draws blank (likely
+/// COLRv1, which swash cannot paint). Found by file name; the family name is read from the font.
+fn samsung_family(fonts: &FontSystem) -> Option<&'static str> {
+    static NAME: OnceLock<Option<String>> = OnceLock::new();
+    if !cfg!(target_os = "android") {
+        return None;
+    }
+    NAME.get_or_init(|| {
+        fonts
+            .db()
+            .faces()
+            .find(|face| matches!(&face.source, Source::File(p) if p.ends_with("SamsungColorEmoji.ttf")))
+            .and_then(|face| face.families.first().map(|(name, _)| name.clone()))
+    })
+    .as_deref()
+}
+
 pub struct Renderer {
     pub(super) fonts: FontSystem,
     pub(super) swash: SwashCache,
@@ -31,9 +50,17 @@ pub struct Renderer {
 
 impl Renderer {
     pub fn new() -> Self {
-        let fonts = FontSystem::new();
-        let family = emoji_families().iter().copied().find(|f| {
-            fonts.db().faces().any(|face| face.families.iter().any(|(name, _)| name == f))
+        let mut fonts = FontSystem::new();
+        // fontdb finds no system fonts on Android, and cosmic-text panics when it has none.
+        if cfg!(target_os = "android") {
+            let db = fonts.db_mut();
+            db.load_fonts_dir("/system/fonts");
+            db.set_sans_serif_family("Roboto");
+        }
+        let family = samsung_family(&fonts).or_else(|| {
+            emoji_families().iter().copied().find(|f| {
+                fonts.db().faces().any(|face| face.families.iter().any(|(name, _)| name == f))
+            })
         });
         Self { fonts, swash: SwashCache::new(), family, cache: HashMap::new() }
     }

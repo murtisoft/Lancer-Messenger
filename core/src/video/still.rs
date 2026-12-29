@@ -3,11 +3,12 @@
 //! (like a camera would), so the encoder, the settings preview and the call tile all work as usual.
 
 use std::{
+    marker::PhantomData,
     sync::{
         atomic::{AtomicBool, Ordering},
         Arc,
     },
-    thread::{self, JoinHandle},
+    thread,
     time::Duration,
 };
 
@@ -15,6 +16,7 @@ use super::{
     frame::Frame,
     i420::{VIDEO_H, VIDEO_W},
     slot::FrameSlot,
+    Worker,
 };
 
 /// Side of the avatar square on the 1280x720 picture.
@@ -70,11 +72,11 @@ fn sample(a: &StillAvatar, u: f32, v: f32) -> [f32; 4] {
     out
 }
 
+/// Marks a `Worker` as a still-image feed.
+pub enum StillKind {}
+
 /// A running still-image feed; stops on `stop` or drop.
-pub struct StillCapture {
-    stop: Arc<AtomicBool>,
-    thread: Option<JoinHandle<()>>,
-}
+pub type StillCapture = Worker<StillKind>;
 
 impl StillCapture {
     /// Put `frame` into `slot` now and then every `PERIOD` until stopped.
@@ -92,25 +94,7 @@ impl StillCapture {
                 }
             }
         });
-        StillCapture { stop, thread: thread.ok() }
-    }
-
-    /// False once stopped.
-    pub fn is_running(&self) -> bool {
-        self.thread.as_ref().is_some_and(|t| !t.is_finished())
-    }
-
-    pub fn stop(&mut self) {
-        self.stop.store(true, Ordering::Relaxed);
-        if let Some(t) = self.thread.take() {
-            let _ = t.join();
-        }
-    }
-}
-
-impl Drop for StillCapture {
-    fn drop(&mut self) {
-        self.stop();
+        Worker { stop, thread: thread.ok(), kind: PhantomData }
     }
 }
 

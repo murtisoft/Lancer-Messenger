@@ -22,6 +22,7 @@ pub mod history;
 pub mod history_image;
 pub mod identity;
 pub mod listing;
+pub mod mesh;
 pub mod model;
 pub mod net;
 pub mod notify;

@@ -58,24 +58,6 @@ fn normalize(mut members: Vec<UserId>) -> Vec<UserId> {
     members
 }
 
-/// Live-only group rule: who joined and who left, comparing the members that were `present`
-/// with the members that are `connected` now. `members` is the group's member list WITHOUT
-/// ourselves; both results are in `members` order. Peers that are not members are ignored.
-pub fn reconcile(members: &[UserId], present: &[UserId], connected: &[UserId]) -> (Vec<UserId>, Vec<UserId>) {
-    let present: HashSet<&UserId> = present.iter().collect();
-    let connected: HashSet<&UserId> = connected.iter().collect();
-    let mut seen = HashSet::new();
-    let (mut joined, mut left) = (Vec::new(), Vec::new());
-    for m in members.iter().filter(|m| seen.insert(*m)) {
-        match (present.contains(m), connected.contains(m)) {
-            (false, true) => joined.push(m.clone()),
-            (true, false) => left.push(m.clone()),
-            _ => {}
-        }
-    }
-    (joined, left)
-}
-
 /// Longest group name kept, in characters (names from other peers are cut to this).
 const MAX_NAME_CHARS: usize = 100;
 
@@ -434,19 +416,6 @@ mod tests {
         assert_eq!(b.rename(&me, &g.id, "G".into()).unwrap().version, 2);
         assert_eq!(b.rename(&me, &g.id, "New".into()).unwrap().version, 3);
         assert!(b.add_members(&u("eve"), &g.id, vec![]).is_err());
-    }
-
-    #[test]
-    fn reconcile_reports_joins_and_leaves() {
-        let members = [u("amy"), u("bob"), u("cy")];
-        let (joined, left) = reconcile(&members, &[u("amy"), u("bob")], &[u("bob"), u("cy")]);
-        assert_eq!(joined, vec![u("cy")]);
-        assert_eq!(left, vec![u("amy")]);
-        // unchanged -> nothing; non-members ignored; duplicates reported once
-        assert_eq!(reconcile(&members, &[u("bob")], &[u("bob")]), (vec![], vec![]));
-        let (joined, left) = reconcile(&[u("amy"), u("amy")], &[], &[u("amy"), u("zed")]);
-        assert_eq!(joined, vec![u("amy")]);
-        assert!(left.is_empty());
     }
 
     #[test]

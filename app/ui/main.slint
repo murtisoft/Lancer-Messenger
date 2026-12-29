@@ -1,19 +1,20 @@
+import { Tr } from "tr.slint";
 import { Theme } from "theme.slint";
 import { ChatRow, ChatMessage, ListEntry, UserStatus, PickerRow, Pane, CallTile, EmojiCell, EmojiBridge, EditState, ChatLayout } from "types.slint";
-import { Sidebar } from "sidebar.slint";
+import { Sidebar, StatusPanel } from "sidebar.slint";
 import { ChatView } from "chat-view.slint";
 import { GroupChatPicker } from "group-chat-picker.slint";
 import { SettingsPanel } from "settings-panel.slint";
 import { CallPrompt } from "call-prompt.slint";
 import { CallBar, CallRibbon } from "call-bar.slint";
-import { SourcePicker, SourceRow } from "source-picker.slint";
 import { CallGrid } from "call-grid.slint";
 import { KeyText } from "controls.slint";
 import { Icons } from "icons.slint";
 
-export { ThemePreview } from "theme-preview.slint";
 export { ChatRow, ChatMessage, ListEntry, UserStatus, PickerRow, Pane, EmojiCell, EmojiBridge, ChatLayout }
 export { Icons } from "icons.slint";
+export { Tr } from "tr.slint";
+export { KeyText } from "controls.slint";
 
 export component MainWindow inherits Window {
     title: root.window-title;
@@ -22,15 +23,18 @@ export component MainWindow inherits Window {
     preferred-height: 640px;
     min-width: 360px;
     min-height: 400px;
+    // Explicit maximums: with them the window's size limits never come from the layout below, which
+    // depends on `narrow`, so `narrow` can follow the width directly without a binding loop.
+    max-width: 16777215px;
+    max-height: 16777215px;
 
     // Phone layout: below 600px the chat list and the open page are shown one at a time.
-    // Set from `changed width`, not bound to it: the layout limits below depend on `narrow`, and a binding
-    // on `width` would make a loop with the window size they decide.
-    property <bool> narrow: false;
-    changed width => { root.narrow = root.width < 600px; }
+    // A live binding, so the layout switches during a resize, not after it.
+    property <bool> narrow: root.width < 600px;
     in-out property <bool> show-chat: false;   // narrow only: true = the page, false = the list
     property <bool> touch: root.narrow || root.android;
-    init => { root.narrow = root.width < 600px; Theme.touch = root.touch; }
+    init => { Theme.touch = root.touch; Theme.android = root.android; }
+    changed android => { Theme.android = root.android; }
     changed touch => { Theme.touch = root.touch; }
     background: Theme.bg-chat;
 
@@ -43,15 +47,11 @@ export component MainWindow inherits Window {
     in-out property <int> selected: -1;   // index into `entries` (a chat row, never a header); -1 = none
     in property <[ListEntry]> entries;     // filled by Rust (core::listing)
     in property <[ChatMessage]> messages;  // filled by Rust
-    in-out property <bool> source-picker-open: false;   // video source picker (cameras, screens, windows)
-    in property <[SourceRow]> source-rows;               // filled by Rust (`sources.rs`)
-    callback source-picked(string);                      // stable source key, e.g. "cam:0"
-    callback source-cancel();
     in property <[PickerRow]> picker-rows;  // the new-group-chat page (filled by Rust, `picker.rs`)
     in property <int> picker-count;
-    in property <string> picker-title: "New group chat";
-    in property <string> picker-action: "Create";
-    in property <int> draft-reset;          // bumped when the open chat is closed from under the user
+    in property <string> picker-title: Tr.t("New group chat", @tr("New group chat"));
+    in property <string> picker-action: Tr.t("Create", @tr("Create"));
+    in property <int> draft-reset;          // bumped on a chat switch or close: drops the unsent text
     in property <bool> chat-open: false;   // a chat is open (even if its peer went offline)
     in property <ChatRow> open-chat;        // header info of the open chat, kept by Rust
     // Nudge shake where the window cannot be moved (Wayland): the content moves instead.
@@ -59,11 +59,11 @@ export component MainWindow inherits Window {
     in property <length> shake-y: 0px;
     in property <string> window-title: "Lancer";   // "(3) Lancer" while there are unread messages
     in-out property <bool> emoji-open: false;
-    // Emoji picker (Rust fills the models; no tabs = the plain Unicode fallback grid)
+    // Emoji picker (Rust fills the models; no tabs = no emoji font)
     in property <[EmojiCell]> emoji-tabs;
     in property <[EmojiCell]> emoji-cells;
     callback emoji-category(int);
-    callback emoji-rows-visible(int, int);   // first and last grid row in view
+    callback emoji-cells-visible(int, int);   // first and last emoji cell in view
     in-out property <Pane> pane: Pane.chat;    // what the chat area shows (Rust opens a page by setting it)
     in property <string> my-role;
     in property <string> my-display-name;   // optional name shown instead of the account name
@@ -76,6 +76,11 @@ export component MainWindow inherits Window {
     in property <length> safe-bottom: 0px;
     in-out property <bool> keep-running: true;
     callback keep-running-toggled(bool);
+    in-out property <int> language-index: 0;    // 0 system default, then one entry per bundled language
+    in property <[string]> language-names: [Tr.t("System default", @tr("System default")), "English"];   // Rust fills it (`i18n`)
+    callback language-chosen(int);
+    in-out property <bool> autostart: false;   // start with the system (desktop)
+    callback autostart-toggled(bool);
     // Sidebar quick toggles (state is kept here; Rust gets the new state through the callbacks).
     in-out property <bool> mic-off: false;
     in-out property <bool> speaker-off: false;
@@ -84,14 +89,16 @@ export component MainWindow inherits Window {
     callback speaker-off-changed(bool);
     callback camera-off-changed(bool);
     // Settings page: devices and live values are filled by Rust.
-    in property <[string]> mic-devices: ["Default communication device"];
+    in property <[string]> mic-devices: [Tr.t("Default communication device", @tr("Default communication device"))];
     in-out property <int> mic-device: 0;
     in property <bool> mic-ptt-down: false;
     in-out property <int> mic-mode: 0;               // 0 continuous, 1 push to talk, 2 voice activity
     in property <float> mic-level: 0.0;
     in-out property <float> mic-threshold: 0.3;
     in-out property <bool> mic-testing: false;
-    in property <[string]> cam-devices: ["Still image"];
+    in property <string> mic-note;
+    in property <string> avatar-note;
+    in property <[string]> cam-devices: [Tr.t("Still image", @tr("Still image"))];
     in-out property <int> cam-device: 0;
     in property <image> cam-preview;
     in property <bool> cam-preview-has: false;
@@ -125,6 +132,7 @@ export component MainWindow inherits Window {
     callback display-name-done(string);
     callback attach();
     callback paste() -> bool;
+    in property <bool> can-paste: true;
     callback file-accept(string);
     callback open-link(string);
     callback file-open(string);   // transfer id: open the finished file with the OS
@@ -166,7 +174,6 @@ export component MainWindow inherits Window {
     in property <[CallTile]> call-tiles;
     in property <bool> call-grid-visible: false;
     callback call-camera-clicked();
-    callback call-share-clicked();
     callback call-mute-clicked();
     callback call-speaker-clicked();
     callback call-hangup();
@@ -178,10 +185,21 @@ export component MainWindow inherits Window {
     // Key presses that no focused control handled bubble up to here.
     FocusScope {
         init => { self.focus(); }
+        property <string> taken;   // the Ctrl+Alt chord taken below, so its key repeats don't type
+        // Ctrl+Alt is also AltGr, which types in the message box: a bound chord is taken before the box sees it
+        capture-key-pressed(e) => {
+            if (root.pane != Pane.chat || !e.modifiers.control || !e.modifiers.alt
+                || e.text == Key.Control || e.text == Key.Shift || e.text == Key.Alt || e.text == Key.AltGr) { return reject; }
+            if (e.repeat) { return KeyText.chord(e) == self.taken ? accept : reject; }
+            self.taken = root.window-key(KeyText.chord(e)) ? KeyText.chord(e) : "";
+            self.taken != "" ? accept : reject
+        }
         key-pressed(e) => {
             if (e.repeat || e.text == Key.Control || e.text == Key.Shift || e.text == Key.Alt || e.text == Key.Meta) { return reject; }
             // Escape (the Android back key) goes back from the page to the list on a narrow screen
             if (e.text == Key.Escape) {
+                if (root.pane == Pane.settings && (!root.narrow || root.show-chat) && settings.back()) { return accept; }
+                if (root.emoji-open && root.pane == Pane.chat) { root.emoji-open = false; return accept; }
                 if (root.narrow && root.show-chat) { root.show-chat = false; return accept; }
                 if (root.pane != Pane.chat) { root.pane = Pane.chat; return accept; }   // settings / new group chat / invite page
                 return reject;
@@ -189,19 +207,34 @@ export component MainWindow inherits Window {
             if (root.window-key(KeyText.chord(e))) { accept } else { reject }
         }
         key-released(e) => {
-            root.window-key-released(KeyText.name(e.text));
+            root.window-key-released(KeyText.key(e));
             reject
         }
-        HorizontalLayout {
-            padding-left: max(root.shake-x, 0px);
-            padding-right: max(-root.shake-x, 0px);
-            padding-top: max(root.shake-y, 0px) + root.safe-top;
-            padding-bottom: max(-root.shake-y, 0px) + root.safe-bottom;
-            Sidebar {
-                // never size from root.width: the layout's max width would follow the window and lock its size
-                min-width: root.narrow ? 0px : Theme.sidebar-width;
-                max-width: root.narrow ? (root.show-chat ? 0px : 100000px) : Theme.sidebar-width;
-                horizontal-stretch: 1;
+        // Plain positioning instead of a HorizontalLayout: a layout's limits would depend on `narrow`,
+        // which follows the window width, and that is a binding loop.
+        panes := Rectangle {
+            x: max(root.shake-x, 0px);
+            y: max(root.shake-y, 0px) + root.safe-top;
+            width: parent.width - max(root.shake-x, 0px) - max(-root.shake-x, 0px);
+            height: parent.height - max(root.shake-y, 0px) - root.safe-top - max(-root.shake-y, 0px) - root.safe-bottom;
+            // Narrow, on the list screen: the call bar sits above the list, so it shows on every screen.
+            // narrow: the status panel (with the back button) is pinned to the bottom of every screen
+            property <length> bar-h: root.narrow ? (Theme.touch ? 60px : 56px) : 0px;
+            property <length> list-strip: (root.narrow && !root.show-chat && root.call-active) ? 48px : 0px;
+            if self.list-strip > 0px: CallBar {
+                x: 0;
+                y: 0;
+                width: parent.width;
+                name: root.call-name;
+                time: root.call-time;
+                hangup => { root.call-hangup(); }
+            }
+            side := Sidebar {
+                x: 0;
+                y: panes.list-strip;
+                show-panel: !root.narrow;
+                width: root.narrow ? (root.show-chat ? 0px : parent.width) : Theme.sidebar-width;
+                height: parent.height - panes.list-strip - panes.bar-h;
                 visible: !root.narrow || !root.show-chat;
                 entries: root.entries;
                 selected <=> root.selected;
@@ -226,29 +259,11 @@ export component MainWindow inherits Window {
                 open-settings => { root.show-chat = true; if (root.pane == Pane.settings) { root.pane = Pane.chat; } else { root.open-settings(); } }
             }
             VerticalLayout {
+                x: side.width;
+                y: 0;
+                width: parent.width - side.width;
+                height: parent.height - panes.bar-h;
                 visible: !root.narrow || root.show-chat;
-                // the page's content must not stop the window from shrinking past the narrow breakpoint
-                min-width: 0px;
-                max-width: root.narrow && !root.show-chat ? 0px : 100000px;
-                // narrow only: the way back to the list
-                if root.narrow && root.show-chat: Rectangle {
-                    height: Theme.header-height;
-                    background: Theme.bg-chat;
-                    Rectangle { y: parent.height - 1px; height: 1px; background: Theme.border; }
-                    back := TouchArea {
-                        width: 56px;
-                        x: 0;
-                        clicked => { root.show-chat = false; }
-                    }
-                    Text {
-                        x: Theme.space-md;
-                        text: "←";
-                        color: Theme.text-primary;
-                        font-size: Theme.font-lg;
-                        vertical-alignment: center;
-                        height: parent.height;
-                    }
-                }
                 if root.call-ringing: CallPrompt {
                     incoming: root.call-incoming;
                     video: root.call-is-video;
@@ -269,7 +284,8 @@ export component MainWindow inherits Window {
                     hangup => { root.call-hangup(); }
                 }
                 if root.call-active && root.call-here && root.call-grid-visible && root.pane == Pane.chat: CallGrid {
-                    height: Math.min(self.wanted-height, 340px);
+                    // a share of the window, so a tall phone screen gives its rows more room
+                    height: Math.min(self.wanted-height, panes.height * (root.narrow ? 0.6 : 0.5));
                     tiles: root.call-tiles;
                 }
                 // The three pages share one cell and are all created once: switching pages only toggles
@@ -280,6 +296,7 @@ export component MainWindow inherits Window {
                     horizontal-stretch: 1;
                     ChatView {
                         draft-reset: root.draft-reset;
+                        compact: root.width - (root.narrow ? 0px : Theme.sidebar-width) < 500px;
                         x: 0;
                         y: 0;
                         width: parent.width;
@@ -289,11 +306,12 @@ export component MainWindow inherits Window {
                         emoji-tabs: root.emoji-tabs;
                         emoji-cells: root.emoji-cells;
                         emoji-category(i) => { root.emoji-category(i); }
-                        emoji-rows-visible(a, b) => { root.emoji-rows-visible(a, b); }
+                        emoji-cells-visible(a, b) => { root.emoji-cells-visible(a, b); }
                         chat-open: root.chat-open;
                         attach-enabled: root.chat-open;
                         attach => { root.attach(); }
                         paste => { return root.paste(); }
+                        can-paste: root.can-paste;
                         file-accept(id) => { root.file-accept(id); }
                         open-link(target) => { root.open-link(target); }
                         file-open(id) => { root.file-open(id); }
@@ -319,7 +337,7 @@ export component MainWindow inherits Window {
                         typing(has-text) => { root.typing(has-text); }
                         calls-enabled: !root.call-active && !root.call-ringing;   // one call at a time, in every chat
                     }
-                    SettingsPanel {
+                    settings := SettingsPanel {
                         x: 0;
                         y: 0;
                         width: parent.width;
@@ -337,11 +355,16 @@ export component MainWindow inherits Window {
                         sound-on <=> root.sound-on;
                         android: root.android;
                         keep-running <=> root.keep-running;
+                        language-index <=> root.language-index;
+                        language-names: root.language-names;
+                        autostart <=> root.autostart;
                         mic-devices: root.mic-devices;
                         mic-device <=> root.mic-device;
                         mic-mode <=> root.mic-mode;
                         mic-ptt-down: root.mic-ptt-down;
                         mic-level: root.mic-level;
+                        mic-note: root.mic-note;
+                        avatar-note: root.avatar-note;
                         mic-threshold <=> root.mic-threshold;
                         mic-testing <=> root.mic-testing;
                         cam-devices: root.cam-devices;
@@ -358,6 +381,8 @@ export component MainWindow inherits Window {
                         key-camera-note: root.key-camera-note;
                         sound-toggled(on) => { root.sound-toggled(on); }
                         keep-running-toggled(on) => { root.keep-running-toggled(on); }
+                        language-chosen(i) => { root.language-chosen(i); }
+                        autostart-toggled(on) => { root.autostart-toggled(on); }
                         pick-avatar => { root.pick-avatar(); }
                         status-chosen(s) => { root.status-chosen(s); }
                         done(g) => { root.settings-done(g); }
@@ -387,17 +412,30 @@ export component MainWindow inherits Window {
                     }
                 }
             }
+            if root.narrow: StatusPanel {
+                x: 0;
+                y: parent.height - self.height;
+                width: parent.width;
+                show-back: root.show-chat;
+                my-name: root.my-name;
+                my-initial: root.my-initial;
+                my-tint: root.my-tint;
+                my-avatar: root.my-avatar;
+                my-status: root.my-status;
+                settings-open: root.pane == Pane.settings;
+                call-active: root.call-active;
+                android: root.android;
+                testing: root.mic-testing || root.cam-preview-has;
+                mic-off <=> root.mic-off;
+                speaker-off <=> root.speaker-off;
+                camera-off <=> root.camera-off;
+                mic-off-changed(v) => { root.mic-off-changed(v); }
+                speaker-off-changed(v) => { root.speaker-off-changed(v); }
+                camera-off-changed(v) => { root.camera-off-changed(v); }
+                open-settings => { root.show-chat = true; if (root.pane == Pane.settings) { root.pane = Pane.chat; } else { root.open-settings(); } }
+                back => { root.show-chat = false; }
+            }
         }
-    }
-
-    if root.source-picker-open: SourcePicker {
-        x: 0;
-        y: 0;
-        width: root.width;
-        height: root.height;
-        rows: root.source-rows;
-        picked(key) => { root.source-picked(key); }
-        cancel => { root.source-cancel(); }
     }
 
 }

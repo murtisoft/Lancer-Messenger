@@ -11,6 +11,19 @@ use crate::{identity::UserId, model::Profile};
 /// Largest accepted frame body. File data must be chunked well below this.
 pub const MAX_FRAME: usize = 1024 * 1024;
 pub const FILE_CHUNK_SIZE: usize = 32 * 1024;
+/// Longest chat message in bytes; well under `MAX_FRAME`, or it could never be sent.
+pub const MAX_TEXT: usize = 256 * 1024;
+
+/// Refuse a chat message that is too long to send.
+pub fn check_text(text: &str) -> Result<()> {
+    if text.len() > MAX_TEXT {
+        bail!("message too long: {} KB, limit {} KB", text.len().div_ceil(1024), MAX_TEXT / 1024);
+    }
+    Ok(())
+}
+
+/// Capability bits of everything optional this build supports, announced in `Hello` (none yet).
+pub const CAPS: u32 = 0;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum CallSignal {
@@ -39,7 +52,7 @@ pub enum GroupCallSignal {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Packet {
     /// First packet after the encrypted handshake.
-    Hello { profile: Profile },
+    Hello { profile: Profile, caps: u32 },
     ProfileUpdate(Profile),
     /// `group: None` = direct message to the receiving peer.
     Text { id: Uuid, group: Option<Uuid>, text: String },
@@ -85,6 +98,13 @@ pub enum Packet {
     /// Typing indicator: the sender is typing (`typing: true`) or stopped, in the direct chat with us
     /// (`group: None`) or in group chat `group`. Live only, never saved (appended last).
     Typing { group: Option<Uuid>, typing: bool },
+    /// Group mesh check, creator -> member: "try to reach these peers" (appended last).
+    MeshProbe { id: Uuid, members: Vec<UserId> },
+    /// Answer to `MeshProbe` `id`: for each tested peer, whether we reached it (appended last).
+    MeshReport { id: Uuid, reached: Vec<(UserId, bool)> },
+    /// The receiver of `FileOffer` `id` got it and shows it (the answer to it may come much later)
+    /// (appended last).
+    FileOfferAck { id: Uuid },
 }
 
 /// Encode one packet as `[len: u32 BE][postcard bytes]`.
@@ -156,7 +176,7 @@ mod tests {
             display_name: String::new(),
         };
         vec![
-            Packet::Hello { profile: profile.clone() },
+            Packet::Hello { profile: profile.clone(), caps: CAPS },
             Packet::ProfileUpdate(profile),
             Packet::Text { id, group: None, text: "hello 👋".into() },
             Packet::Text { id, group: Some(Uuid::new_v4()), text: "group".into() },

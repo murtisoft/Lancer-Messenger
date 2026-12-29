@@ -1,6 +1,9 @@
 //! The file card of a history page: the same look as the card in the chat log (picture or file icon,
 //! name, `size  ·  status`), frozen as it was when the line was saved.
 
+use super::ticks::tick_span;
+use crate::delivery::Ticks;
+
 /// Card style (colours from the page variables, which copy `app/ui/theme.slint`).
 pub const CARD_STYLE: &str = r#".card{display:flex;gap:var(--space-md);align-items:flex-start;max-width:360px;box-sizing:border-box;padding:var(--space-md);background:var(--bg-input);border:1px solid var(--border);border-radius:8px}
 .card .cm{min-width:0}
@@ -30,16 +33,27 @@ pub fn card_open(pic_html: &str) -> String {
     format!("<div class=\"card\">{pic}<div class=\"cm\">")
 }
 
-/// What comes after the name: `size  ·  status` (two ticks after our own finished sends, like the chat
-/// log) and the end of the card. `status` is already escaped.
-pub fn card_close(size: u64, status_html: &str, outgoing: bool) -> String {
-    let ticks = if outgoing { " \u{2713}\u{2713}" } else { "" };
+/// What comes after the name: `size  ·  status`, the ticks of our own sends (`None` for a received file,
+/// see `ticks::tick_span`) and the end of the card. `status` is already escaped.
+pub fn card_close(size: u64, status_html: &str, ticks: Option<Ticks>) -> String {
+    let ticks = ticks.map(tick_span).unwrap_or_default();
     format!("<span class=\"meta\">{}  ·  {status_html}{ticks}</span></div></div>", format_size(size))
+}
+
+/// The status of a saved card, read back: the text between `  ·  ` and the tick span (or the end of the card)
+/// in `rest`, the line from the end of the name. Empty if the line has no such card.
+pub fn card_status(rest: &str) -> String {
+    const META: &str = "<span class=\"meta\">";
+    const DOT: &str = "  ·  ";
+    let Some(meta) = rest.find(META).map(|i| &rest[i + META.len()..]) else { return String::new() };
+    let Some(from) = meta.find(DOT).map(|i| &meta[i + DOT.len()..]) else { return String::new() };
+    super::html_unescape(&from[..from.find('<').unwrap_or(from.len())])
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::delivery::Tick;
 
     #[test]
     fn sizes_are_formatted_1024_based() {
@@ -50,7 +64,8 @@ mod tests {
     #[test]
     fn card_has_icon_without_a_picture_and_ticks_only_when_sent() {
         assert!(card_open("").contains("ficon") && card_open("<img>").contains("<img>"));
-        assert!(card_close(10, "Sent", true).contains("10 B  ·  Sent \u{2713}\u{2713}"));
-        assert!(!card_close(10, "Received", false).contains('\u{2713}'));
+        let both = Ticks { sent: Tick::Ok, delivered: Tick::Ok };
+        assert!(card_close(10, "Sent", Some(both)).contains("10 B  ·  Sent<span class=\"tk\">\u{2713}\u{2713}</span>"));
+        assert!(!card_close(10, "Received", None).contains('\u{2713}'));
     }
 }

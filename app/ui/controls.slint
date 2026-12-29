@@ -1,28 +1,87 @@
 import { Theme } from "theme.slint";
 import { Icons } from "icons.slint";
 
-// Small reusable form controls for the settings panel (and the sidebar icon buttons).
+// Small reusable form controls for the settings panel (and the shared icon button).
+export { KeyText, KeyBox } from "keys.slint";
+import { FocusSpot } from "focus-spot.slint";
+
+// Keyboard focus for a control: Tab reaches it, Space / Enter activate it, a ring shows it. The
+// FocusScope has no size, so a mouse click never takes the focus away from the message box.
+export component KeyFocus inherits Rectangle {
+    in property <bool> enabled: true;
+    in property <bool> arrows: false;   // Up / Down call `step`
+    callback activate();
+    callback step(int);
+    callback focus-gained();
+    in property <bool> report-focus: true;   // false: outside the scrolling part of its page
+
+    border-width: scope.has-focus ? 2px : 0px;
+    border-color: Theme.text-primary;
+    scope := FocusScope {
+        x: 0;
+        y: 0;
+        width: 0;
+        height: 0;
+        enabled: root.enabled;
+        changed has-focus => {
+            if (self.has-focus) {
+                root.focus-gained();
+                if (root.report-focus) { FocusSpot.report(self.absolute-position, root.height); }
+            }
+        }
+        key-pressed(e) => {
+            if (e.text == " " || e.text == Key.Return) { root.activate(); return accept; }
+            if (root.arrows && e.text == Key.UpArrow) { root.step(-1); return accept; }
+            if (root.arrows && e.text == Key.DownArrow) { root.step(1); return accept; }
+            reject
+        }
+    }
+}
 
 // Round-cornered icon button. `active` keeps a highlighted background (e.g. the settings panel is
 // open). `raw` shows the image as it is (already coloured, e.g. the emoji toggle icons): no colorize.
+// `large` is the chat header / message box size: coloured icons, dimmed while disabled.
 export component IconButton inherits Rectangle {
     in property <image> icon;
+    in property <image> icon-off;   // shown while disabled, when there is one
+    in property <string> fallback;  // text shown while `icon` is empty (no emoji font to draw it)
+    in property <bool> large: false;
     in property <bool> active: false;
-    in property <bool> raw: false;
+    in property <bool> raw: root.large;
     in property <bool> enabled: true;   // false: no hover highlight, no clicks
+    // Theme.bg-hover is almost the colour of the message box, so buttons inside it pass a lighter one.
+    in property <color> hover-bg: Theme.bg-hover;
     callback clicked();
 
-    width: max(Theme.touch ? 44px : 26px, Icons.size-small + 4px);
-    height: max(Theme.touch ? 44px : 26px, Icons.size-small + 4px);
+    property <length> icon-size: root.large ? Icons.size-large : Icons.size-small;
+    property <length> min-side: Theme.touch ? 44px : root.large ? 36px : 26px;
+
+    width: max(root.min-side, root.icon-size + (root.large ? 8px : 4px));
+    height: self.width;
     border-radius: Theme.radius-md;
-    background: root.active ? Theme.bg-selected : root.enabled && touch.has-hover ? Theme.bg-hover : transparent;
+    background: root.active ? Theme.bg-selected : root.enabled && touch.has-hover ? root.hover-bg : transparent;
+    opacity: root.large && !root.enabled && root.icon-off.width == 0 ? 0.5 : 1.0;
 
     Image {
-        source: root.icon;
-        width: Icons.size-small;
-        height: Icons.size-small;
+        source: root.enabled || root.icon-off.width == 0 ? root.icon : root.icon-off;
+        width: root.icon-size;
+        height: root.icon-size;
+        image-fit: contain;
         colorize: root.raw ? transparent : Theme.text-secondary;
     }
+    if root.icon.width == 0 && root.fallback != "": Text {
+        text: root.fallback;
+        color: Theme.text-secondary;
+        font-size: Theme.font-lg;
+        width: parent.width;
+        height: parent.height;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+    }
+    accessible-role: button;
+    accessible-label: root.fallback;
+    accessible-action-default => { if (root.enabled) { root.clicked(); } }
+    KeyFocus { border-radius: root.border-radius; enabled: root.enabled; activate => { root.clicked(); } }
     touch := TouchArea { enabled: root.enabled; clicked => { root.clicked(); } }
 }
 
@@ -111,6 +170,8 @@ export component SectionTitle inherits Rectangle {
 
 // Label above a control.
 export component FieldLabel inherits Text {
+    wrap: word-wrap;   // a long translation takes a second line
+    overflow: elide;
     color: Theme.text-secondary;
     font-size: Theme.font-sm;
     height: 22px;
@@ -134,7 +195,13 @@ export component Switch inherits Rectangle {
         background: Theme.knob;
         animate x { duration: 100ms; }
     }
-    TouchArea { clicked => { root.checked = !root.checked; root.toggled(root.checked); } }
+    function toggle() { root.checked = !root.checked; root.toggled(root.checked); }
+    accessible-role: checkbox;
+    accessible-checkable: true;
+    accessible-checked: root.checked;
+    accessible-action-default => { root.toggle(); }
+    KeyFocus { border-radius: root.border-radius; activate => { root.toggle(); } }
+    TouchArea { clicked => { root.toggle(); } }
 }
 
 // Drop-down list. `model` can change at any time (devices plugged / unplugged); Rust keeps `index`
@@ -155,7 +222,7 @@ export component Dropdown inherits Rectangle {
 
     Text {
         x: Theme.space-md;
-        width: parent.width - 2 * Theme.space-md - 18px;
+        width: parent.width - 2 * Theme.space-md - 30px;
         height: parent.height;
         vertical-alignment: center;
         overflow: elide;
@@ -164,12 +231,27 @@ export component Dropdown inherits Rectangle {
         text: root.index >= 0 && root.index < root.model.length ? root.model[root.index] : root.placeholder;
     }
     Text {
-        x: parent.width - 22px;
+        x: parent.width - 34px;
+        width: 28px;
+        y: -0.2 * Theme.font-sm;   // the glyph sits low in its line box
         height: parent.height;
+        horizontal-alignment: center;
         vertical-alignment: center;
         text: Icons.glyph-expanded;
         color: Theme.text-muted;
-        font-size: Theme.font-sm;
+        font-size: 2 * Theme.font-sm;
+    }
+    function choose(i: int) {
+        if (i >= 0 && i < root.model.length) { root.index = i; root.selected(i); }
+    }
+    accessible-role: combobox;
+    accessible-value: root.index >= 0 && root.index < root.model.length ? root.model[root.index] : root.placeholder;
+    accessible-action-default => { popup.show(); }
+    KeyFocus {
+        border-radius: root.border-radius;
+        arrows: true;
+        activate => { popup.show(); }
+        step(d) => { root.choose(root.index + d); }
     }
     touch := TouchArea { clicked => { popup.show(); } }
 
@@ -187,7 +269,12 @@ export component Dropdown inherits Rectangle {
             dd-flick := Flickable {
                 width: parent.width - (root.overflow ? 12px : 0px);
                 viewport-height: items.preferred-height;
+                // open with the selected row in the middle (the popup is created anew on every show)
+                init => {
+                    self.viewport-y = -max(0px, min(root.list-h - 230px, root.index * root.row-h + 4px - (230px - root.row-h) / 2));
+                }
                 items := VerticalLayout {
+                    y: Theme.snap(dd-flick.viewport-y) - dd-flick.viewport-y;   // whole-pixel scroll offset
                     padding: 4px;
                     for item[i] in root.model: Rectangle {
                         height: root.row-h;
@@ -286,6 +373,8 @@ export component ThresholdSlider inherits Rectangle {
             root.threshold-changed(root.threshold);
         }
         pointer-event(e) => {
+            // e.g. a touch scroll takes over the drag: keep (and save) what it had reached
+            if (e.kind == PointerEventKind.cancel) { root.released(); }
             if (e.button == PointerEventButton.left) {
                 if (e.kind == PointerEventKind.down) { self.update(); }
                 if (e.kind == PointerEventKind.up) { self.update(); root.released(); }
@@ -295,82 +384,45 @@ export component ThresholdSlider inherits Rectangle {
     }
 }
 
-// A small neutral text button (Clear, Default...).
+// A filled, coloured button (Accept, Hang up, Join). At least `min-size` wide, wider for a long label.
+export component FilledButton inherits Rectangle {
+    in property <string> label;
+    in property <color> tint;
+    in property <length> min-size: 72px;
+    in property <length> font-size: Theme.font-sm;
+    in property <bool> enabled: true;
+    callback clicked();
+    width: max(root.min-size, text.preferred-width + 2 * Theme.space-md);
+    height: Theme.touch ? 44px : 32px;
+    border-radius: Theme.radius-md;
+    background: !root.enabled ? Theme.bg-input : touch.has-hover ? root.tint.brighter(0.2) : root.tint;
+    text := Text { x: 0; y: 0; width: parent.width; height: parent.height; text: root.label; color: root.enabled ? Theme.text-on-accent : Theme.text-muted; font-size: root.font-size; font-weight: 700; horizontal-alignment: center; vertical-alignment: center; }
+    accessible-role: button;
+    accessible-label: root.label;
+    accessible-action-default => { if (root.enabled) { root.clicked(); } }
+    KeyFocus { border-radius: root.border-radius; enabled: root.enabled; activate => { root.clicked(); } }
+    touch := TouchArea { enabled: root.enabled; clicked => { root.clicked(); } }
+}
+
+// A small neutral text button (Clear, Default...). At least `min-size` wide, wider for a long label.
 export component SmallButton inherits Rectangle {
     in property <string> label;
     in property <bool> enabled: true;
+    in property <length> min-size: 64px;
     callback clicked();
-    width: 64px;
+    width: max(root.min-size, text.preferred-width + 2 * Theme.space-md);
     height: Theme.touch ? 44px : 34px;
     border-radius: Theme.radius-md;
     border-width: 1px;
     border-color: Theme.border;
     // `bg-hover` is all but the same colour as `bg-input`, so buttons brighten their own
     background: touch.has-hover ? Theme.bg-input.brighter(25%) : Theme.bg-input;
-    Text { x: 0; y: 0; width: parent.width; height: parent.height; text: root.label; color: root.enabled ? Theme.text-primary : Theme.text-muted; font-size: Theme.font-sm; horizontal-alignment: center; vertical-alignment: center; }
+    text := Text { x: 0; y: 0; width: parent.width; height: parent.height; text: root.label; color: root.enabled ? Theme.text-primary : Theme.text-muted; font-size: Theme.font-sm; horizontal-alignment: center; vertical-alignment: center; }
+    accessible-role: button;
+    accessible-label: root.label;
+    accessible-action-default => { if (root.enabled) { root.clicked(); } }
+    KeyFocus { border-radius: root.border-radius; enabled: root.enabled; activate => { root.clicked(); } }
     touch := TouchArea { enabled: root.enabled; clicked => { root.clicked(); } }
-}
-
-// Key presses as text, the spelling of the keybinds (`Ctrl + Alt + Z`, `F5`, `Space`).
-export global KeyText {
-    // text of one pressed key, e.g. "F5"
-    pure public function name(t: string) -> string {
-        t == " " ? "Space"
-        : t == Key.Control ? "Ctrl" : t == Key.Alt ? "Alt" : t == Key.Shift ? "Shift" : t == Key.Meta ? "Meta"   // only seen on key release
-        : t == Key.Return ? "Enter"
-        : t == Key.Tab ? "Tab"
-        : t == Key.F1 ? "F1" : t == Key.F2 ? "F2" : t == Key.F3 ? "F3" : t == Key.F4 ? "F4"
-        : t == Key.F5 ? "F5" : t == Key.F6 ? "F6" : t == Key.F7 ? "F7" : t == Key.F8 ? "F8"
-        : t == Key.F9 ? "F9" : t == Key.F10 ? "F10" : t == Key.F11 ? "F11" : t == Key.F12 ? "F12"
-        : t.to-uppercase()
-    }
-    // the whole combination of a key event: modifiers (parts joined with " + ") and the key
-    pure public function chord(e: KeyEvent) -> string {
-        (e.modifiers.control ? "Ctrl + " : "") + (e.modifiers.alt ? "Alt + " : "") + (e.modifiers.shift ? "Shift + " : "") + KeyText.name(e.text)
-    }
-}
-
-// Click, then press the key (combination) to bind. Esc cancels, Backspace / Delete clears.
-export component KeyBox inherits Rectangle {
-    in-out property <string> key;
-    callback key-changed(string);
-
-    width: 180px;
-    height: Theme.touch ? 44px : 34px;
-    border-radius: Theme.radius-md;
-    border-width: 1px;
-    border-color: scope.has-focus ? Theme.accent : Theme.border;
-    background: Theme.bg-input;
-
-    Text {
-        x: 0;
-        y: 0;
-        width: parent.width;
-        height: parent.height;
-        text: scope.has-focus ? "Press a key..." : root.key == "" ? "Not set" : root.key;
-        color: scope.has-focus || root.key == "" ? Theme.text-muted : Theme.text-primary;
-        font-size: Theme.font-sm;
-        horizontal-alignment: center;
-        vertical-alignment: center;
-    }
-    scope := FocusScope {
-        key-pressed(e) => {
-            if (e.text == Key.Escape) { self.clear-focus(); return accept; }
-            if (e.text == Key.Backspace || e.text == Key.Delete) {
-                root.key = "";
-                root.key-changed("");
-                self.clear-focus();
-                return accept;
-            }
-            // a modifier on its own: wait for the real key
-            if (e.text == Key.Control || e.text == Key.Shift || e.text == Key.Alt || e.text == Key.Meta) { return accept; }
-            root.key = KeyText.chord(e);
-            root.key-changed(root.key);
-            self.clear-focus();
-            accept
-        }
-    }
-    TouchArea { clicked => { scope.focus(); } }
 }
 
 // Right-click menu. Place it inside the element that was clicked, set `x`/`y` (relative to that
@@ -383,27 +435,28 @@ export component ContextMenu inherits PopupWindow {
 
     property <length> row-h: Theme.touch ? 44px : 28px;
 
-    width: 150px;
+    width: max(150px, list.preferred-width);   // wider for a long item
     height: root.items.length * root.row-h + 8px;
     Rectangle {
         background: Theme.bg-rail;
         border-radius: Theme.radius-md;
         border-width: 1px;
         border-color: Theme.border;
-        VerticalLayout {
+        list := VerticalLayout {
             padding: 4px;
             for item[i] in root.items: Rectangle {
                 height: root.row-h;
                 border-radius: Theme.radius-sm;
                 background: root.enabled-items[i] && row-touch.has-hover ? Theme.bg-hover : transparent;
-                Text {
-                    x: Theme.space-md;
-                    width: parent.width - 2 * Theme.space-md;
-                    height: parent.height;
-                    vertical-alignment: center;
-                    text: item;
-                    color: root.enabled-items[i] ? Theme.text-primary : Theme.text-muted;
-                    font-size: Theme.font-sm;
+                HorizontalLayout {
+                    padding-left: Theme.space-md;
+                    padding-right: Theme.space-md;
+                    Text {
+                        vertical-alignment: center;
+                        text: item;
+                        color: root.enabled-items[i] ? Theme.text-primary : Theme.text-muted;
+                        font-size: Theme.font-sm;
+                    }
                 }
                 row-touch := TouchArea {
                     enabled: root.enabled-items[i];

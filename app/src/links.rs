@@ -6,41 +6,20 @@
 //! else stays plain text: bare domains and IPs, `smb://`, `%VAR%` paths, local paths, `file://` (the chat
 //! box turns those into file sends). A path without quotes ends at the first space.
 //!
-//! It is a hand-written scanner (no backtracking), and as a safety it gives up after `BUDGET`: the whole
-//! message is then returned as plain text.
-
-use std::time::{Duration, Instant};
-
-pub const BUDGET: Duration = Duration::from_secs(3);
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Kind {
-    /// `http(s)://` or `www.`.
-    Web,
-    /// A path on a network share.
-    Share,
-}
+//! It is a hand-written scanner without backtracking: its time grows linearly with the message.
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Piece<'a> {
     Text(&'a str),
     /// `text` is shown; `target` is what the OS opens (a `www.` address gets `https://`).
-    Link { text: &'a str, target: String, kind: Kind },
+    Link { text: &'a str, target: String },
 }
 
 pub fn parse(text: &str) -> Vec<Piece<'_>> {
-    parse_within(text, BUDGET)
-}
-
-pub fn parse_within(text: &str, budget: Duration) -> Vec<Piece<'_>> {
-    let start = Instant::now();
     let mut pieces = Vec::new();
     let mut plain_from = 0; // where the pending plain text begins
     let mut i = 0;
     while i < text.len() {
-        if start.elapsed() >= budget {
-            return vec![Piece::Text(text)];
-        }
         let rest = &text[i..];
         let Some(c) = rest.chars().next() else { break };
         if c.is_whitespace() {
@@ -49,13 +28,13 @@ pub fn parse_within(text: &str, budget: Duration) -> Vec<Piece<'_>> {
         }
         let token_end = i + rest.find(char::is_whitespace).unwrap_or(rest.len());
         match find_link(text, i, token_end) {
-            Some((from, to, kind, resume)) => {
+            Some((from, to, resume)) => {
                 if from > plain_from {
                     pieces.push(Piece::Text(&text[plain_from..from]));
                 }
                 let shown = &text[from..to];
                 let target = if shown.len() >= 4 && shown[..4].eq_ignore_ascii_case("www.") { format!("https://{shown}") } else { shown.to_string() };
-                pieces.push(Piece::Link { text: shown, target, kind });
+                pieces.push(Piece::Link { text: shown, target });
                 plain_from = to;
                 i = resume;
             }
@@ -68,14 +47,14 @@ pub fn parse_within(text: &str, budget: Duration) -> Vec<Piece<'_>> {
     pieces
 }
 
-/// The link in the token `text[from..end]`: `(link start, link end, kind, where scanning goes on)`.
-fn find_link(text: &str, from: usize, end: usize) -> Option<(usize, usize, Kind, usize)> {
+/// The link in the token `text[from..end]`: `(link start, link end, where scanning goes on)`.
+fn find_link(text: &str, from: usize, end: usize) -> Option<(usize, usize, usize)> {
     // "quoted path with spaces"
     if text[from..].starts_with('"') {
         if let Some(q) = text[from + 1..].find(['"', '\n']) {
             let (a, b) = (from + 1, from + 1 + q);
             if text[b..].starts_with('"') && is_share(&text[a..b]) {
-                return Some((a, b, Kind::Share, b + 1));
+                return Some((a, b, b + 1));
             }
         }
     }
@@ -88,14 +67,10 @@ fn find_link(text: &str, from: usize, end: usize) -> Option<(usize, usize, Kind,
     }
     let candidate = trim_trailing(&text[a..end]);
     let b = a + candidate.len();
-    let kind = if is_web(candidate) {
-        Kind::Web
-    } else if is_share(candidate) {
-        Kind::Share
-    } else {
+    if !(is_web(candidate) || is_share(candidate)) {
         return None;
-    };
-    Some((a, b, kind, end))
+    }
+    Some((a, b, end))
 }
 
 /// `http://` or `https://` followed by a host, or `www.` followed by a domain with a dot.
@@ -127,15 +102,16 @@ fn is_share(s: &str) -> bool {
 
 /// Sentence punctuation and unmatched closing brackets do not belong to the link.
 fn trim_trailing(mut s: &str) -> &str {
-    let count = |s: &str, c: char| s.chars().filter(|&x| x == c).count();
+    const PAIRS: [(char, char); 4] = [('(', ')'), ('[', ']'), ('{', '}'), ('<', '>')];
+    // closing brackets without an opening one, counted once
+    let mut unmatched = PAIRS.map(|(open, close)| s.chars().fold(0isize, |n, c| n + isize::from(c == close) - isize::from(c == open)));
     while let Some(last) = s.chars().next_back() {
-        let drop = match last {
-            '.' | ',' | ';' | ':' | '!' | '?' | '\'' | '"' => true,
-            ')' => count(s, ')') > count(s, '('),
-            ']' => count(s, ']') > count(s, '['),
-            '}' => count(s, '}') > count(s, '{'),
-            '>' => count(s, '>') > count(s, '<'),
-            _ => false,
+        let drop = match PAIRS.iter().position(|&(_, close)| close == last) {
+            Some(i) => {
+                unmatched[i] -= 1;
+                unmatched[i] >= 0
+            }
+            None => matches!(last, '.' | ',' | ';' | ':' | '!' | '?' | '\'' | '"'),
         };
         if !drop {
             break;
@@ -152,17 +128,30 @@ pub fn open(target: &str) -> std::io::Result<()> {
     if !(is_web(target) || is_share(target)) {
         return Err(std::io::Error::new(std::io::ErrorKind::InvalidInput, "not a link"));
     }
-    crate::platform::open_url(&open_target(target))
+    let target = open_target(target);
+    // only Windows opens `\\host\share` as it is
+    let target = if !cfg!(windows) && is_share(&target) { smb_url(&target) } else { target };
+    crate::platform::open_url(&target)
 }
 
-/// Is this file name a program or script (by its extension)? Trailing dots and spaces are ignored:
-/// Windows opens `x.exe.` and `x.exe ` as `x.exe`.
+/// `\\host\share\a b` -> `smb://host/share/a%20b`. Pure.
+fn smb_url(share: &str) -> String {
+    let path = share.replace('\\', "/").replace('%', "%25").replace(' ', "%20").replace('#', "%23").replace('?', "%3F");
+    format!("smb:{path}")
+}
+
+/// Could opening this file run something? `true` for every extension that is not a known document, picture,
+/// sound, video or archive type. Trailing dots and spaces are ignored: Windows opens `x.exe.` and `x.exe ` as
+/// `x.exe`.
 pub fn is_program(file_name: &str) -> bool {
-    const PROGRAMS: [&str; 36] = [
-        "exe", "bat", "cmd", "com", "scr", "msi", "msp", "msix", "appx", "pif", "scf", "url", "inf", "msc", "chm", "cpl", "lnk", "reg", "hta",
-        "ps1", "vbs", "vbe", "js", "jse", "wsf", "wsh", "wsc", "jar", "sh", "command", "app", "desktop", "appimage", "run", "py", "pl",
+    const SAFE: &[&str] = &[
+        "png", "jpg", "jpeg", "gif", "webp", "bmp", "tif", "tiff", "heic", "avif", // pictures
+        "mp3", "wav", "ogg", "opus", "flac", "m4a", "aac", // sound
+        "mp4", "mkv", "webm", "mov", "avi", "m4v", // video
+        "pdf", "txt", "md", "log", "csv", "json", "xml", "rtf", "docx", "xlsx", "pptx", "odt", "ods", "odp", // documents
+        "zip", "7z", "rar", "tar", "gz", "xz", "bz2", "zst", // archives
     ];
-    file_name.trim_end_matches(['.', ' ']).rsplit_once('.').is_some_and(|(_, ext)| PROGRAMS.iter().any(|p| ext.eq_ignore_ascii_case(p)))
+    file_name.trim_end_matches(['.', ' ']).rsplit_once('.').is_some_and(|(_, ext)| !SAFE.iter().any(|s| ext.eq_ignore_ascii_case(s)))
 }
 
 /// What goes to the OS for `target`: the link, or the folder of a program on a share.
@@ -220,7 +209,7 @@ mod tests {
         let pieces = parse(r#""\\Share\e\I m a g e.png""#);
         assert_eq!(pieces.len(), 3);
         assert_eq!(pieces[0], Piece::Text("\""));
-        assert!(matches!(&pieces[1], Piece::Link { text, kind: Kind::Share, .. } if *text == r"\\Share\e\I m a g e.png"));
+        assert!(matches!(&pieces[1], Piece::Link { text, .. } if *text == r"\\Share\e\I m a g e.png"));
         assert_eq!(pieces[2], Piece::Text("\""));
     }
 
@@ -257,7 +246,7 @@ mod tests {
     #[test]
     fn case_18_www_gets_a_scheme_to_open() {
         let pieces = parse("www.github.com");
-        assert_eq!(pieces, vec![Piece::Link { text: "www.github.com", target: "https://www.github.com".into(), kind: Kind::Web }]);
+        assert_eq!(pieces, vec![Piece::Link { text: "www.github.com", target: "https://www.github.com".into() }]);
     }
 
     #[test]
@@ -308,16 +297,9 @@ mod tests {
     }
 
     #[test]
-    fn running_out_of_time_gives_plain_text() {
-        assert_eq!(parse_within("https://a.com and //Share/e", Duration::ZERO), vec![Piece::Text("https://a.com and //Share/e")]);
-    }
-
-    #[test]
-    fn a_very_long_message_is_parsed_well_within_the_time() {
+    fn a_very_long_message_is_parsed_whole() {
         let text = "https://example.com/aaaaaaaa ".repeat(20_000);
-        let started = Instant::now();
-        assert_eq!(links(&text).len(), 20_000, "not cut short by the time limit");
-        assert!(started.elapsed() < BUDGET);
+        assert_eq!(links(&text).len(), 20_000);
     }
 
     #[test]

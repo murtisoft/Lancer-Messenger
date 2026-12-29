@@ -4,9 +4,11 @@ import { EmojiBridge, EditState, CaretRect, SelRect } from "types.slint";
 // Multi-line text box that draws its text (colour emoji included) as a Rust-rendered bitmap. Slint's
 // TextInput cannot draw colour glyphs. Editing is `EmojiBridge.edit` (grapheme-aware); lines wrap at
 // the box width, and the caret, selection and click positions come from the bitmap's layout.
-// Enter sends (`accepted`), Shift+Enter starts a new line. The box scrolls vertically to keep the
+// Enter sends (`accepted`), Shift+Enter (on Android any Enter) starts a new line. The box scrolls vertically to keep the
 // caret in view (`viewport-y`); its height is set by the caller.
-export component EmojiInput inherits Rectangle {
+// Focus sits on a `TextInput` proxy at the caret: it opens the soft keyboard and composes IME text.
+// It holds one space, so a soft-keyboard backspace (no key event) is seen as an empty text.
+export component MessageInput inherits Rectangle {
     in property <bool> enabled: true;
     in property <length> font-size: Theme.font-md;
     in property <color> text-color: Theme.text-primary;
@@ -20,6 +22,7 @@ export component EmojiInput inherits Rectangle {
     callback paste-requested() -> bool;   // Ctrl+V: return true when the caller took the clipboard
 
     property <EditState> st;
+    property <bool> focused: scope.has-focus || proxy.has-focus;
     in-out property <length> viewport-y: 0px;   // 0 .. -(content - height), like a Flickable (a Scrollbar binds to it)
     property <length> goal-x: 0px;          // column kept while moving up and down
     property <bool> keep-goal: false;
@@ -31,13 +34,19 @@ export component EmojiInput inherits Rectangle {
     property <length> shift: Math.round((root.top-pad + root.viewport-y) / 1px * EmojiBridge.scale) / EmojiBridge.scale * 1px;
     property <CaretRect> caret: EmojiBridge.caret-rect(root.text, root.cursor, root.wrap, root.font-size, EmojiBridge.scale);
     property <[SelRect]> sels: root.has-selection ? EmojiBridge.selection-rects(root.text, root.cursor, root.anchor, root.wrap, root.font-size, EmojiBridge.scale) : [];
-    property <image> bitmap: EmojiBridge.text-image(root.text, root.wrap, root.font-size, root.text-color, EmojiBridge.scale);
+    property <[image]> tiles: EmojiBridge.text-tiles(root.text, root.wrap, root.font-size, root.text-color, EmojiBridge.scale);
 
     clip: true;
+    accessible-role: text-input;
+    accessible-value: root.text;
+    accessible-enabled: root.enabled;
+    accessible-action-set-value(v) => {
+        if (root.enabled) { root.apply("select-all", ""); root.apply("insert", v); }
+    }
     changed width => { root.reveal(); }
     changed height => { root.reveal(); }
 
-    public function focus-input() { scope.focus(); }
+    public function focus-input() { proxy.focus(); }
     public function select-all() { root.apply("select-all", ""); }
     public function insert(s: string) { root.apply("insert", s); }
     public function cut() { root.apply("cut", ""); }
@@ -49,6 +58,7 @@ export component EmojiInput inherits Rectangle {
         root.anchor = 0;
         root.viewport-y = 0px;
         root.keep-goal = false;
+        root.st = EmojiBridge.edit(root.st, "reset", "");
     }
 
     function apply(op: string, arg: string) {
@@ -62,6 +72,7 @@ export component EmojiInput inherits Rectangle {
     // Scroll the least that shows the caret line.
     function reveal() {
         root.blink-on = true;
+        blink.restart();   // a full phase from this edit or move
         if (root.content-h <= root.height) {
             root.viewport-y = 0px;
             return;
@@ -94,18 +105,29 @@ export component EmojiInput inherits Rectangle {
 
     scope := FocusScope {
         enabled: root.enabled;
-        changed has-focus => { root.blink-on = true; }
-        key-pressed(e) => {
+        changed has-focus => { if (self.has-focus) { proxy.focus(); } }
+        // capture: key events are handled here before the proxy sees them
+        capture-key-pressed(e) => {
             if (!root.enabled) { return reject; }
             if (e.text == Key.Return) {
-                if (e.modifiers.shift) { root.apply("insert", "\n"); } else { root.accepted(); }
+                if (e.modifiers.shift || Theme.android) { root.apply("insert", "\n"); } else { root.accepted(); }
                 return accept;
             }
-            if (e.modifiers.control || e.modifiers.meta) {
-                if (e.text == "a" || e.text == "\u{1}") { root.apply("select-all", ""); return accept; }
-                if (e.text == "c" || e.text == "\u{3}") { root.apply("copy", ""); return accept; }
-                if (e.text == "x" || e.text == "\u{18}") { root.apply("cut", ""); return accept; }
-                if (e.text == "v" || e.text == "\u{16}") {
+            // the older clipboard shortcuts
+            if (e.text == Key.Insert && e.modifiers.control) { root.apply("copy", ""); return accept; }
+            if (e.text == Key.Insert && e.modifiers.shift) {
+                if (!root.paste-requested()) { root.apply("paste", ""); }
+                return accept;
+            }
+            if (e.text == Key.Delete && e.modifiers.shift && root.has-selection) { root.apply("cut", ""); return accept; }
+            if ((e.modifiers.control && !e.modifiers.alt) || e.modifiers.meta) {   // Ctrl+Alt is AltGr: that types
+                let k = e.text.to-lowercase();   // Caps Lock sends uppercase
+                if (k == "a" || e.text == "\u{1}") { root.apply("select-all", ""); return accept; }
+                if (k == "c" || e.text == "\u{3}") { root.apply("copy", ""); return accept; }
+                if (k == "x" || e.text == "\u{18}") { root.apply("cut", ""); return accept; }
+                if (k == "z" || e.text == "\u{1a}") { root.apply(e.modifiers.shift ? "redo" : "undo", ""); return accept; }
+                if (k == "y" || e.text == "\u{19}") { root.apply("redo", ""); return accept; }
+                if (k == "v" || e.text == "\u{16}") {
                     if (!root.paste-requested()) { root.apply("paste", ""); }   // an image or files go to the caller, text is pasted here
                     return accept;
                 }
@@ -115,7 +137,7 @@ export component EmojiInput inherits Rectangle {
                 if (e.text == Key.Delete) { root.apply("word-delete", ""); return accept; }
                 if (e.text == Key.Home) { root.apply("home", e.modifiers.shift ? "shift" : ""); return accept; }
                 if (e.text == Key.End) { root.apply("end", e.modifiers.shift ? "shift" : ""); return accept; }
-                if (!e.modifiers.alt) { return reject; }   // Ctrl+Alt is AltGr on some systems: that types
+                return reject;
             }
             if (e.text == Key.Backspace) { root.apply("backspace", ""); return accept; }
             if (e.text == Key.Delete) { root.apply("delete", ""); return accept; }
@@ -125,11 +147,16 @@ export component EmojiInput inherits Rectangle {
             if (e.text == Key.DownArrow) { root.vertical(1, e.modifiers.shift); return accept; }
             if (e.text == Key.Home) { root.to-line-edge(false, e.modifiers.shift); return accept; }
             if (e.text == Key.End) { root.to-line-edge(true, e.modifiers.shift); return accept; }
+            // keys that type nothing go on to the window keybinds
+            if (e.text == Key.F1 || e.text == Key.F2 || e.text == Key.F3 || e.text == Key.F4
+                || e.text == Key.F5 || e.text == Key.F6 || e.text == Key.F7 || e.text == Key.F8
+                || e.text == Key.F9 || e.text == Key.F10 || e.text == Key.F11 || e.text == Key.F12
+                || e.text == Key.PageUp || e.text == Key.PageDown || e.text == Key.Insert) { return reject; }
             if (e.text != "" && e.text != Key.Escape && e.text != Key.Tab) { root.apply("insert", e.text); return accept; }
             return reject;
         }
 
-        if scope.has-focus: Rectangle {
+        if root.focused: Rectangle {
             for r in root.sels: Rectangle {
                 x: r.x;
                 y: root.shift + r.y;
@@ -138,39 +165,106 @@ export component EmojiInput inherits Rectangle {
                 background: Theme.accent.with-alpha(0.45);
             }
         }
-        Image {
-            source: root.bitmap;
+        // one image per 2048 physical pixels (`multiline::TILE_H`), so text of any height shows
+        for tile[i] in root.tiles: Image {
+            source: tile;
             x: 0px;
-            y: root.shift;
+            y: root.shift + i * 2048px / EmojiBridge.scale;
             width: Math.ceil(self.source.width / EmojiBridge.scale) * 1px;
             height: Math.ceil(self.source.height / EmojiBridge.scale) * 1px;
         }
         Timer {
+            interval: 500ms;
+            running: touch.holding;
+            triggered => {
+                touch.holding = false;
+                if (touch.tap) {   // Android long press: the caret goes there unless there is a selection to keep
+                    touch.tap = false;
+                    proxy.focus();
+                    if (!root.has-selection) { root.place(touch.mouse-x, touch.mouse-y, false); }
+                }
+                root.right-clicked(touch.mouse-x, touch.mouse-y);
+            }
+        }
+        blink := Timer {
             interval: 530ms;
-            running: scope.has-focus && root.enabled && !root.has-selection;
+            running: root.focused && root.enabled && !root.has-selection;
             triggered => { root.blink-on = !root.blink-on; }
         }
-        if scope.has-focus && root.enabled && (root.blink-on || root.has-selection): Rectangle {
+        if root.focused && root.enabled && (root.blink-on || root.has-selection): Rectangle {
             x: root.caret.x;
             y: root.shift + root.caret.y;
             width: 1px;
             height: root.caret.height;
             background: root.text-color;
         }
-        TouchArea {
+        // only the text being composed shows here; committed text moves into `root.text`
+        // what the proxy measures while it holds only its space
+        space := Text { visible: false; text: " "; font-size: root.font-size; }
+        proxy := TextInput {
+            // at the caret (less the space), moved left near the edge so composed text stays in view
+            x: Math.max(0px, Math.min(root.caret.x - 0.25 * root.font-size, root.width - 8 * root.font-size));
+            y: root.shift + root.caret.y;
+            width: root.width - self.x;
+            height: root.caret.height;
+            enabled: root.enabled;
+            font-size: root.font-size;
+            // a 0px cursor still draws a sliver: all is transparent until composed text widens the proxy
+            color: self.preferred-width > space.preferred-width + 1px ? root.text-color : transparent;
+            text-cursor-width: 0px;
+            text: " ";
+            init => { self.set-selection-offsets(1, 1); }
+            changed has-focus => { root.blink-on = true; }
+            edited => {
+                root.apply("commit", self.text);
+                self.text = " ";
+                self.set-selection-offsets(1, 1);
+            }
+        }
+        touch := TouchArea {
+            property <bool> holding: false;   // touch: a long press opens the menu
+            property <bool> tap: false;       // Android: still a tap, so the release places the caret
+            property <length> start-y;        // Android: `viewport-y` when the finger went down
             enabled: root.enabled;
             mouse-cursor: MouseCursor.text;
             pointer-event(e) => {
+                if (e.kind == PointerEventKind.down) { self.holding = Theme.touch && e.button == PointerEventButton.left; }
+                if (e.kind == PointerEventKind.up || e.kind == PointerEventKind.cancel) { self.holding = false; }
                 if (e.button == PointerEventButton.left && e.kind == PointerEventKind.down) {
-                    scope.focus();
-                    root.place(self.mouse-x, self.mouse-y, e.modifiers.shift);
+                    if (Theme.android) {   // a finger may be about to scroll: act on release
+                        self.tap = true;
+                        self.start-y = root.viewport-y;
+                    } else {
+                        if (Theme.touch) { proxy.clear-focus(); }   // reopens a dismissed keyboard
+                        proxy.focus();
+                        root.place(self.mouse-x, self.mouse-y, e.modifiers.shift);
+                    }
+                }
+                if (e.button == PointerEventButton.left && e.kind == PointerEventKind.up && self.tap) {
+                    self.tap = false;
+                    proxy.clear-focus();   // reopens a dismissed keyboard
+                    proxy.focus();
+                    root.place(self.mouse-x, self.mouse-y, false);
                 }
                 if (e.button == PointerEventButton.right && e.kind == PointerEventKind.up) {
-                    scope.focus();
+                    proxy.focus();
                     root.right-clicked(self.mouse-x, self.mouse-y);
                 }
             }
-            moved => { if (self.pressed) { root.place(self.mouse-x, self.mouse-y, true); } }
+            double-clicked => { root.apply("select-word", ""); }
+            moved => {
+                // a finger jitters: small moves neither cancel the long press nor select
+                if (self.holding && Math.abs((self.mouse-x - self.pressed-x) / 1px) < 8 && Math.abs((self.mouse-y - self.pressed-y) / 1px) < 8) { return; }
+                self.holding = false;
+                if (Theme.android) {   // a finger drag scrolls
+                    if (self.pressed && Math.abs((self.mouse-y - self.pressed-y) / 1px) >= 8) { self.tap = false; }
+                    if (self.pressed && !self.tap) {
+                        root.viewport-y = Math.min(0px, Math.max(root.height - root.content-h, self.start-y + self.mouse-y - self.pressed-y));
+                    }
+                } else if (self.pressed) {
+                    root.place(self.mouse-x, self.mouse-y, true);
+                }
+            }
             scroll-event(e) => {
                 if (root.content-h <= root.height) { return reject; }
                 root.viewport-y = Math.max(root.height - root.content-h, Math.min(0px, root.viewport-y + e.delta-y));

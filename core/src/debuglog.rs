@@ -149,6 +149,11 @@ pub fn prune_now() {
     }
 }
 
+/// Write to the debug log file only, for what `tracing` has already seen.
+pub fn record(level: &str, msg: &str) {
+    write(level, msg);
+}
+
 fn write(level: &str, msg: &str) {
     let dir = DIR.lock().unwrap().clone();
     if let Some(dir) = dir {

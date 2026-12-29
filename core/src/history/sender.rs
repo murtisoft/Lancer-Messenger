@@ -24,7 +24,13 @@ impl History {
         let first = today - chrono::Days::new(SHOWN_DAYS - 1);
         let own_id = direct_id(&from.0);
         let mut changed = 0;
-        for entry in fs::read_dir(&self.dir)?.flatten() {
+        let entries = match fs::read_dir(&self.dir) {
+            Ok(entries) => entries,
+            // nothing saved yet
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(0),
+            Err(e) => return Err(e.into()),
+        };
+        for entry in entries.flatten() {
             let Ok(file) = entry.file_name().into_string() else { continue };
             let Some(parsed) = parse_chat_file(&file) else { continue };
             if parsed.date < first {
@@ -33,8 +39,11 @@ impl History {
             let Ok(html) = fs::read_to_string(entry.path()) else { continue };
             let title = (parsed.group.is_none() && parsed.id == own_id).then_some(name);
             if let Some(new) = rewrite_sender(&html, from, name, avatar, title) {
-                crate::fsutil::atomic_write(&entry.path(), new.as_bytes())?;
-                changed += 1;
+                match crate::fsutil::atomic_write(&entry.path(), new.as_bytes()) {
+                    Ok(()) => changed += 1,
+                    // the other files can still be updated
+                    Err(e) => crate::debuglog::warn(format!("updating {file} failed: {e:#}")),
+                }
             }
         }
         Ok(changed)
@@ -48,22 +57,24 @@ pub fn rewrite_sender(html: &str, from: &UserId, name: &str, avatar: Option<&[u8
     let stem = avatar_cache::file_stem(from);
     let (rule_start, class) = (format!("<style>.av-{stem}{{"), format!("class=\"av av-{stem}\""));
     let letter_start = format!("{rule_start}background-color");
+    // an avatar that cannot be decoded changes nothing: the page keeps what it has
+    let picture = avatar.and_then(|bytes| avatar_rule(&stem, bytes));
     let mut out: Vec<String> = Vec::new();
     let mut has_header = false;
     for line in html.split_inclusive('\n') {
-        if avatar.is_some() && line.starts_with(&rule_start) {
+        if picture.is_some() && line.starts_with(&rule_start) {
             continue; // replaced below
         }
-        if avatar.is_none() && line.starts_with(&letter_start) {
+        if picture.is_none() && line.starts_with(&letter_start) {
             out.push(letter_rule(&stem, from, name)); // the letter follows a rename
             continue;
         }
         out.push(if is_line_of(line, &from.0) { rename_line(line, &name_esc) } else { line.to_string() });
         has_header |= out.last().is_some_and(|l| l.starts_with("<div class=\"msg ") && is_line_of(l, &from.0) && l.contains(&class));
     }
-    if let (Some(bytes), true) = (avatar, has_header) {
+    if let (Some(rule), true) = (picture, has_header) {
         let at = out.iter().position(|l| l.starts_with("<div class=\"msg ") && l.contains(&class))?;
-        out.insert(at, avatar_rule(&stem, bytes));
+        out.insert(at, rule);
     }
     let mut new = out.concat();
     if let Some(t) = title {

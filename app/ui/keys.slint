@@ -1,0 +1,84 @@
+import { Tr } from "tr.slint";
+import { Theme } from "theme.slint";
+import { FocusSpot } from "focus-spot.slint";
+
+// Keybinds: key presses as text, and the box that records one.
+
+// Key presses as text, the spelling of the keybinds (`Ctrl + Alt + Z`, `F5`, `Space`).
+export global KeyText {
+    // the number-row digit of the key event being handled, else ""; set from Rust (`drop.rs`)
+    in property <string> digit;
+    // text of one pressed key, e.g. "F5"
+    pure public function name(t: string) -> string {
+        t == " " ? "Space"
+        : t == Key.Control ? "Ctrl" : t == Key.Alt ? "Alt" : t == Key.Shift ? "Shift" : t == Key.Meta ? "Meta"   // only seen on key release
+        : t == Key.Return ? "Enter"
+        : t == Key.Tab ? "Tab"
+        : t == Key.UpArrow ? "Up"
+        : t == Key.DownArrow ? "Down"
+        : t == Key.LeftArrow ? "Left"
+        : t == Key.RightArrow ? "Right"
+        : t == Key.Home ? "Home"
+        : t == Key.End ? "End"
+        : t == Key.PageUp ? "PageUp"
+        : t == Key.PageDown ? "PageDown"
+        : t == Key.Insert ? "Insert"
+        : t == Key.Delete ? "Delete"
+        : t == Key.F1 ? "F1" : t == Key.F2 ? "F2" : t == Key.F3 ? "F3" : t == Key.F4 ? "F4"
+        : t == Key.F5 ? "F5" : t == Key.F6 ? "F6" : t == Key.F7 ? "F7" : t == Key.F8 ? "F8"
+        : t == Key.F9 ? "F9" : t == Key.F10 ? "F10" : t == Key.F11 ? "F11" : t == Key.F12 ? "F12"
+        : t.to-uppercase()
+    }
+    // the key of an event; Shift turns a number key into a layout-dependent symbol, so name the digit
+    public function key(e: KeyEvent) -> string {
+        e.modifiers.shift && KeyText.digit != "" ? KeyText.digit : KeyText.name(e.text)
+    }
+    // the whole combination of a key event: modifiers (parts joined with " + ") and the key
+    public function chord(e: KeyEvent) -> string {
+        (e.modifiers.control ? "Ctrl + " : "") + (e.modifiers.alt ? "Alt + " : "") + (e.modifiers.shift ? "Shift + " : "") + KeyText.key(e)
+    }
+}
+
+// Click, then press the key (combination) to bind. Esc cancels, Backspace clears.
+export component KeyBox inherits Rectangle {
+    in-out property <string> key;
+    callback key-changed(string);
+
+    width: 180px;
+    height: Theme.touch ? 44px : 34px;
+    border-radius: Theme.radius-md;
+    border-width: 1px;
+    border-color: scope.has-focus ? Theme.accent : Theme.border;
+    background: Theme.bg-input;
+
+    Text {
+        x: 0;
+        y: 0;
+        width: parent.width;
+        height: parent.height;
+        text: scope.has-focus ? Tr.t("Press a key...", @tr("Press a key...")) : root.key == "" ? Tr.t("Not set", @tr("Not set")) : root.key;
+        color: scope.has-focus || root.key == "" ? Theme.text-muted : Theme.text-primary;
+        font-size: Theme.font-sm;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+    }
+    scope := FocusScope {
+        changed has-focus => { if (self.has-focus) { FocusSpot.report(self.absolute-position, root.height); } }
+        key-pressed(e) => {
+            if (e.text == Key.Escape) { self.clear-focus(); return accept; }
+            if (e.text == Key.Backspace) {
+                root.key-changed("");
+                self.clear-focus();
+                return accept;
+            }
+            // a modifier on its own: wait for the real key
+            if (e.text == Key.Control || e.text == Key.ControlR || e.text == Key.Shift || e.text == Key.ShiftR
+                || e.text == Key.Alt || e.text == Key.AltGr || e.text == Key.Meta || e.text == Key.MetaR) { return accept; }
+            // `key` is not assigned here (that would break its binding): the owner stores what it accepts
+            root.key-changed(KeyText.chord(e));
+            self.clear-focus();
+            accept
+        }
+    }
+    TouchArea { clicked => { scope.focus(); } }
+}

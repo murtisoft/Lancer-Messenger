@@ -3,7 +3,7 @@
 //! settings page is open (in a call with our video on it shows the call's own picture instead: a
 //! camera cannot be opened twice, and choosing a source then swaps the call's source live). A source
 //! that vanished falls back to `Still image`; one that cannot be opened leaves the preview blank and
-//! shows the error. Everything runs on the UI thread.
+//! shows the error. Cameras and screens open in the background (`Opening`).
 
 use std::{cell::RefCell, rc::Rc, sync::mpsc, time::Duration};
 
@@ -17,7 +17,7 @@ use lancer_core::{engine::Engine, video::{
 }};
 use slint::{ComponentHandle, Image, ModelRc, SharedString, Timer, VecModel};
 
-use crate::{calls, still_avatar::Look, video_view, App, MainWindow, Pane};
+use crate::{calls::{self, Capture, Pending}, still_avatar::Look, video_view, App, MainWindow, Pane};
 
 const TICK: Duration = Duration::from_millis(250);
 /// The preview is small: 10 pictures a second, at most 640x360, and screens are grabbed 5 times a second.
@@ -32,34 +32,21 @@ fn preview_pump(slot: FrameSlot, weak: slint::Weak<MainWindow>) -> Timer {
     video_view::pump_small(slot, PREVIEW_INTERVAL, Some(PREVIEW_FIT), show_in(weak))
 }
 
-/// Whatever feeds the preview slot; dropping it stops the capture.
-enum Running {
-    Still(StillCapture),
-    Camera(CameraCapture),
-    Screen(ScreenCapture),
-}
-
-impl Running {
-    fn alive(&self) -> bool {
-        match self {
-            Running::Still(s) => s.is_running(),
-            Running::Screen(s) => s.is_running(),
-            Running::Camera(c) => c.is_running(),
-        }
-    }
-}
-
 struct State {
     watcher: SourceWatcher,
     model: Rc<VecModel<SharedString>>,
     /// The source the user chose (kept even while it is unplugged, so it comes back).
     chosen: Choice,
     slot: FrameSlot,
-    running: Option<(Choice, Running)>,
+    running: Option<(Choice, Capture)>,
+    /// The source being opened (then `running` is empty).
+    opening: Option<(Choice, Pending)>,
     /// The Test button is on: only then is a camera (or screen) opened for the preview.
     testing: bool,
     /// The source that could not be opened and why; it is not retried until something changes.
     failed: Option<(Choice, String)>,
+    /// What the running still picture was drawn from.
+    look: Option<Look>,
     ticks: u32,
     /// A device look running on a worker thread (listing cameras can be slow).
     pending: Option<mpsc::Receiver<Vec<DeviceEntry>>>,
@@ -86,17 +73,45 @@ impl State {
 
     fn stop(&mut self) {
         self.failed = None;
-        if self.running.take().is_some() {
+        let was_opening = self.opening.take().is_some();
+        if self.running.take().is_some() || was_opening {
             self.slot.clear(); // the view timer then hides the picture
         }
     }
 
-    /// Open the source that is really used for `chosen`; on failure remember the error.
-    fn start(&mut self, look: &Look) {
+    /// Open the source that is really used for `chosen`.
+    fn start(&mut self, look: Look) {
         self.stop();
         let want = effective(Some(self.chosen), self.watcher.list());
         tracing::info!("camera preview: opening {want:?}");
-        match open(want, &self.slot, look) {
+        self.slot.clear();
+        let opening = match want {
+            Choice::Still => {
+                let still = StillCapture::start(look.frame(), self.slot.clone());
+                self.look = Some(look);
+                return self.opened(want, Ok(Capture::Still(still)));
+            }
+            Choice::Source(VideoSource::Camera(i)) => CameraCapture::open(i, self.slot.clone()).map(Pending::Camera),
+            Choice::Source(VideoSource::Screen(s)) => ScreenCapture::open(s, self.slot.clone(), PREVIEW_FPS).map(Pending::Screen),
+        };
+        match opening {
+            Ok(pending) => self.opening = Some((want, pending)),
+            Err(e) => self.opened(want, Err(format!("{e:#}"))),
+        }
+    }
+
+    /// Take over a source that finished opening.
+    fn finish_opening(&mut self) {
+        let Some((want, pending)) = self.opening.as_mut() else { return };
+        let want = *want;
+        let Some(result) = pending.poll() else { return };
+        self.opening = None;
+        self.opened(want, result);
+    }
+
+    /// Keep the running source; on failure remember the error.
+    fn opened(&mut self, want: Choice, result: Result<Capture, String>) {
+        match result {
             Ok(r) => self.running = Some((want, r)),
             Err(e) => {
                 lancer_core::debuglog::warn(format!("camera preview: {e}"));
@@ -117,17 +132,6 @@ fn show_in(weak: slint::Weak<MainWindow>) -> impl Fn(Option<Image>) + 'static {
     }
 }
 
-fn open(choice: Choice, slot: &FrameSlot, look: &Look) -> Result<Running, String> {
-    slot.clear();
-    match choice {
-        Choice::Still => {
-            Ok(Running::Still(StillCapture::start(look.frame(), slot.clone())))
-        }
-        Choice::Source(VideoSource::Camera(i)) => CameraCapture::start(i, slot.clone()).map(Running::Camera).map_err(|e| format!("{e:#}")),
-        Choice::Source(VideoSource::Screen(s)) => ScreenCapture::start(s, slot.clone(), PREVIEW_FPS).map(Running::Screen).map_err(|e| format!("{e:#}")),
-    }
-}
-
 /// Wire the camera settings; keep the returned timer alive until the window closes.
 pub(crate) fn wire(ui: &MainWindow, app: &Rc<RefCell<App>>, engine: &Engine) -> Timer {
     let slot = FrameSlot::new();
@@ -140,8 +144,10 @@ pub(crate) fn wire(ui: &MainWindow, app: &Rc<RefCell<App>>, engine: &Engine) -> 
         chosen: app.borrow().cam_choice, // the saved source; the list shows it once it is available
         slot,
         running: None,
+        opening: None,
         testing: false,
         failed: None,
+        look: None,
         ticks: DEVICE_TICKS, // look at once when the page first opens
         mirror: None,
         _view: view,
@@ -157,9 +163,11 @@ pub(crate) fn wire(ui: &MainWindow, app: &Rc<RefCell<App>>, engine: &Engine) -> 
                 let mut st = state.borrow_mut();
                 let Some(entry) = usize::try_from(i).ok().and_then(|i| st.watcher.list().get(i).cloned()) else { return };
                 st.chosen = entry.choice;
-                if st.running.is_some() {
+                st.failed = None; // choosing it again is how to retry; the next tick opens it
+                st.show_error(&ui);
+                if st.running.is_some() || st.opening.is_some() {
                     let look = Look::of(&app.borrow().me);
-                    st.start(&look);
+                    st.start(look);
                     st.show_error(&ui);
                 }
                 entry.choice
@@ -206,23 +214,6 @@ pub(crate) fn wire(ui: &MainWindow, app: &Rc<RefCell<App>>, engine: &Engine) -> 
             st.ticks = DEVICE_TICKS;
             return;
         }
-        // In a call that sends video the preview mirrors the call's picture instead of opening a device.
-        if st.testing && ui.get_call_active() && (ui.get_call_camera_on() || ui.get_call_sharing()) {
-            if st.mirror.is_none() {
-                if let Some(slot) = app.borrow().capture_slot() {
-                    st.stop();
-                    st.show_error(&ui);
-                    st.mirror = Some(preview_pump(slot, weak.clone()));
-                }
-            }
-            return;
-        }
-        if st.mirror.take().is_some() {
-            ui.set_cam_preview_has(false);
-        }
-        let want = effective(Some(st.chosen), st.watcher.list());
-        let failed = st.failed.as_ref().is_some_and(|(c, _)| *c == want);
-        let mut restart = st.testing && !failed && st.running.as_ref().map_or(true, |(_, r)| !r.alive());
         st.ticks += 1;
         if st.ticks >= DEVICE_TICKS && st.pending.is_none() {
             st.ticks = 0;
@@ -244,14 +235,34 @@ pub(crate) fn wire(ui: &MainWindow, app: &Rc<RefCell<App>>, engine: &Engine) -> 
             st.pending = None;
             if st.watcher.update(list).is_some() {
                 st.show_list(&ui);
-                // the source in use vanished (or the chosen one came back)
-                let want = effective(Some(st.chosen), st.watcher.list());
-                restart |= st.running.as_ref().is_some_and(|(c, _)| *c != want);
             }
         }
+        // In a call that sends video the preview mirrors the call's picture instead of opening a device.
+        if st.testing && ui.get_call_active() && (ui.get_call_camera_on() || ui.get_call_sharing()) {
+            if st.mirror.is_none() {
+                if let Some(slot) = app.borrow().capture_slot() {
+                    st.stop();
+                    st.show_error(&ui);
+                    st.mirror = Some(preview_pump(slot, weak.clone()));
+                }
+            }
+            return;
+        }
+        if st.mirror.take().is_some() {
+            ui.set_cam_preview_has(false);
+        }
+        st.finish_opening();
+        let want = effective(Some(st.chosen), st.watcher.list());
+        let failed = st.failed.as_ref().is_some_and(|(c, _)| *c == want);
+        let mut restart = st.testing && !failed && st.opening.is_none() && st.running.as_ref().map_or(true, |(_, r)| !r.alive());
+        // the source in use vanished (or the chosen one came back)
+        restart |= st.running.as_ref().is_some_and(|(c, _)| *c != want);
+        restart |= st.opening.as_ref().is_some_and(|(c, _)| *c != want);
+        // the still picture follows a new avatar or name
+        restart |= matches!(st.running, Some((Choice::Still, _))) && st.look.as_ref() != Some(&Look::of(&app.borrow().me));
         if restart {
             let look = Look::of(&app.borrow().me);
-            st.start(&look);
+            st.start(look);
         }
         st.show_error(&ui);
     });

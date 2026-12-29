@@ -1,19 +1,19 @@
 //! Old chat history moves into yearly zip archives: every day file older than the days the chat shows
 //! (`history::SHOWN_DAYS`) is added to `Chatlogs_<year>.zip` in the history folder and then deleted.
 //! Archived days are never read back. A day file is `[PeerName]_[Date]_[ID].html` (see `file_names`) and goes into the
-//! archive under that name. Files without a date in the name (old single files, the old `DDMMYY_<chat>.html` days)
-//! are archived by the day of their last message. Anything else in the folder is left alone.
+//! archive under that name. Anything else in the folder is left alone.
 
 use std::{
+    collections::BTreeMap,
     fs::{self, File, OpenOptions},
-    io::{Read, Write},
-    path::Path,
+    io::{ErrorKind, Read, Write},
+    path::{Path, PathBuf},
     time::Duration,
 };
 
 use anyhow::{Context, Result};
-use chrono::{DateTime, Datelike, Days, Local, NaiveDate, NaiveDateTime};
-use zip::{write::SimpleFileOptions, CompressionMethod, ZipArchive, ZipWriter};
+use chrono::{Datelike, Days, NaiveDate, NaiveDateTime};
+use zip::{result::ZipError, write::SimpleFileOptions, CompressionMethod, ZipArchive, ZipWriter};
 
 use crate::{file_names::parse_chat_file, history::SHOWN_DAYS};
 
@@ -33,50 +33,68 @@ pub fn until_next_day(now: NaiveDateTime) -> Duration {
     (next - now).to_std().unwrap_or(Duration::from_secs(3600))
 }
 
-/// The day of a day file name `[PeerName]_[Date]_[ID].html` (or with `Grp<N>`); `None` for any other name.
-fn day_of(name: &str) -> Option<NaiveDate> {
-    parse_chat_file(name).map(|f| f.date)
+/// Rename a damaged archive to a free `.damaged.zip` name next to it, so it is kept.
+fn set_aside(zip: &Path) -> Result<()> {
+    let free = (1..)
+        .map(|n| zip.with_extension(if n == 1 { "damaged.zip".to_string() } else { format!("damaged_{n}.zip") }))
+        .find(|p| !p.exists())
+        .context("no free name")?;
+    fs::rename(zip, free)?;
+    crate::debuglog::warn("a damaged history archive was set aside".to_string());
+    Ok(())
 }
 
-/// The day of the last message line of a history page (`data-time="RFC3339"`).
-fn last_message_day(html: &str) -> Option<NaiveDate> {
-    const KEY: &str = "data-time=\"";
-    let rest = &html[html.rfind(KEY)? + KEY.len()..];
-    let time = DateTime::parse_from_rfc3339(&rest[..rest.find('"')?]).ok()?;
-    Some(time.with_timezone(&Local).date_naive())
-}
-
-/// Add the file `path` to the archive of `year` as `name`. Already in there with the same content (a
-/// crash after adding but before deleting) counts as done; a same-named entry with other content makes
-/// the new one `<name>_2.html`, `_3`... The archive is rebuilt in a temp copy and renamed over the old
-/// one, so a crash never leaves it damaged.
-fn archive_file(dir: &Path, path: &Path, name: &str, year: i32) -> Result<()> {
-    let zip_path = dir.join(archive_name(year));
-    let data = fs::read(path)?;
-    let mut entry = name.to_string();
-    if let Some(mut a) = File::open(&zip_path).ok().and_then(|f| ZipArchive::new(f).ok()) {
-        for n in 2.. {
-            let Ok(mut e) = a.by_name(&entry) else { break };
-            let mut old = Vec::new();
-            if e.read_to_end(&mut old).is_ok() && old == data {
-                return Ok(());
-            }
-            entry = format!("{}_{n}.html", name.strip_suffix(".html").unwrap_or(name));
-        }
+/// The archive at `path`; `None` when there is none (a damaged one is set aside first). Other failures,
+/// such as a file that cannot be read, are errors and leave it where it is.
+fn open_archive(path: &Path) -> Result<Option<ZipArchive<File>>> {
+    let file = match File::open(path) {
+        Ok(f) => f,
+        Err(e) if e.kind() == ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(e.into()),
+    };
+    match ZipArchive::new(file) {
+        Ok(a) => return Ok(Some(a)),
+        Err(ZipError::InvalidArchive(_)) => {}
+        Err(ZipError::Io(e)) if e.kind() == ErrorKind::UnexpectedEof => {}
+        Err(e) => return Err(e.into()),
     }
+    set_aside(path)?;
+    Ok(None)
+}
+
+/// The entry to add `data` as: `name`, or `<name>_2.html`, `_3`... when that holds other content. `None`
+/// when it is in the archive already (a crash after adding but before deleting).
+fn free_entry(archive: &mut ZipArchive<File>, name: &str, data: &[u8]) -> Option<String> {
+    let mut entry = name.to_string();
+    for n in 2.. {
+        let Ok(mut e) = archive.by_name(&entry) else { break };
+        let mut old = Vec::new();
+        if e.read_to_end(&mut old).is_ok() && old == data {
+            return None;
+        }
+        entry = format!("{}_{n}.html", name.strip_suffix(".html").unwrap_or(name));
+    }
+    Some(entry)
+}
+
+/// Append `entries` (name, content) to the archive at `zip_path`. It is rebuilt in a temp copy and renamed
+/// over the old one, so a crash never leaves it damaged.
+fn append(zip_path: &Path, entries: &[(String, Vec<u8>)]) -> Result<()> {
     let tmp = zip_path.with_extension("zip.tmp");
     let written = (|| -> Result<()> {
         let mut w = if zip_path.exists() {
-            fs::copy(&zip_path, &tmp)?;
+            fs::copy(zip_path, &tmp)?;
             let f = OpenOptions::new().read(true).write(true).open(&tmp)?;
             ZipWriter::new_append(f).context("the archive is damaged")?
         } else {
             ZipWriter::new(File::create(&tmp)?)
         };
-        w.start_file(entry.as_str(), SimpleFileOptions::default().compression_method(CompressionMethod::Deflated))?;
-        w.write_all(&data)?;
+        for (name, data) in entries {
+            w.start_file(name.as_str(), SimpleFileOptions::default().compression_method(CompressionMethod::Deflated))?;
+            w.write_all(data)?;
+        }
         w.finish()?.sync_all()?;
-        fs::rename(&tmp, &zip_path)?;
+        fs::rename(&tmp, zip_path)?;
         Ok(())
     })();
     if written.is_err() {
@@ -85,23 +103,73 @@ fn archive_file(dir: &Path, path: &Path, name: &str, year: i32) -> Result<()> {
     written
 }
 
+/// Flush the folder itself, so that a rename in it survives a power cut.
+#[cfg(unix)]
+fn sync_dir(dir: &Path) -> std::io::Result<()> {
+    File::open(dir)?.sync_all()
+}
+
+/// Windows cannot open a folder this way.
+#[cfg(not(unix))]
+fn sync_dir(_: &Path) -> std::io::Result<()> {
+    Ok(())
+}
+
+/// Add the files `names` of `dir` to the archive of `year`. Returns the files that are in it now and can be
+/// deleted; one that cannot be read is left out (logged).
+fn archive_year(dir: &Path, year: i32, names: &[String]) -> Result<Vec<PathBuf>> {
+    let zip_path = dir.join(archive_name(year));
+    let mut old = open_archive(&zip_path)?;
+    let (mut entries, mut stored) = (Vec::new(), Vec::new());
+    for name in names {
+        let path = dir.join(name);
+        let data = match fs::read(&path) {
+            Ok(data) => data,
+            Err(err) => {
+                crate::debuglog::warn(format!("reading a history file to archive failed: {err}"));
+                continue;
+            }
+        };
+        let entry = match old.as_mut() {
+            Some(a) => free_entry(a, name, &data),
+            None => Some(name.clone()),
+        };
+        if let Some(entry) = entry {
+            entries.push((entry, data));
+        }
+        stored.push(path);
+    }
+    drop(old); // Windows cannot rename over an open file
+    if !entries.is_empty() {
+        append(&zip_path, &entries)?;
+    }
+    // Also with nothing to add: a run that stopped early may have renamed the archive without syncing.
+    sync_dir(dir)?;
+    Ok(stored)
+}
+
 /// Move every history file in `dir` that is too old on `today` into its yearly archive, deleting it
 /// only after it was added. A file that cannot be archived stays (logged). Returns how many moved.
 pub fn roll_over(dir: &Path, today: NaiveDate) -> usize {
     let Ok(entries) = fs::read_dir(dir) else { return 0 };
-    let mut moved = 0;
+    let mut years: BTreeMap<i32, Vec<String>> = BTreeMap::new();
     for e in entries.flatten() {
         let Ok(name) = e.file_name().into_string() else { continue };
-        if !name.ends_with(".html") {
-            continue;
-        }
-        let path = e.path();
-        let day = day_of(&name).or_else(|| last_message_day(&fs::read_to_string(&path).ok()?));
-        let Some(day) = day.filter(|d| is_old(*d, today)) else { continue };
-        let done = archive_file(dir, &path, &name, day.year()).and_then(|()| Ok(fs::remove_file(&path)?));
-        match done {
-            Ok(()) => moved += 1,
-            Err(err) => crate::debuglog::warn(format!("archiving {name} failed: {err:#}")),
+        let Some(day) = parse_chat_file(&name).map(|f| f.date).filter(|d| is_old(*d, today)) else { continue };
+        years.entry(day.year()).or_default().push(name);
+    }
+    let mut moved = 0;
+    for (year, names) in years {
+        match archive_year(dir, year, &names) {
+            Ok(stored) => {
+                for path in stored {
+                    match fs::remove_file(path) {
+                        Ok(()) => moved += 1,
+                        Err(err) => crate::debuglog::warn(format!("deleting an archived history file failed: {err}")),
+                    }
+                }
+            }
+            Err(err) => crate::debuglog::warn(format!("archiving the history of {year} failed: {err:#}")),
         }
     }
     moved
@@ -119,10 +187,6 @@ mod tests {
         let p = std::env::temp_dir().join(format!("lancer-arch-{}", uuid::Uuid::new_v4()));
         fs::create_dir_all(&p).unwrap();
         p
-    }
-
-    fn page(time: &str) -> String {
-        format!("<div class=\"msg in first\" data-id=\"x\" data-from=\"a\" data-name=\"A\" data-time=\"{time}\">hi</div>\n")
     }
 
     fn names(zip: &Path) -> Vec<String> {
@@ -151,24 +215,6 @@ mod tests {
     }
 
     #[test]
-    fn day_file_names_are_read() {
-        assert_eq!(day_of("Amy_2026-10-09_4cc16af6b59a.html"), Some(day(2026, 10, 9)));
-        assert_eq!(day_of("Amy_Grp2_2026-10-09_0123456789ab.html"), Some(day(2026, 10, 9)));
-        assert_eq!(day_of("091026_4CCC6AF6B59A_Kiosk.html"), None, "the old format has no date to read");
-        assert_eq!(day_of("Amy_2026-13-09_x.html"), None, "not a date");
-        assert_eq!(day_of("Amy_2026-10-09_x.txt"), None);
-        assert_eq!(day_of("Amy_x.html"), None);
-    }
-
-    #[test]
-    fn the_last_message_decides_the_day_of_an_old_file() {
-        let html = format!("{}{}", page("2026-10-02T09:00:00+00:00"), page("2026-10-04T12:00:00+00:00"));
-        let d = last_message_day(&html).unwrap();
-        assert!((day(2026, 10, 4)..=day(2026, 10, 5)).contains(&d), "{d}"); // local time zone may shift it
-        assert_eq!(last_message_day("no messages"), None);
-    }
-
-    #[test]
     fn old_files_move_into_the_yearly_archive_and_the_rest_stays() {
         let dir = temp();
         let today = day(2026, 10, 11);
@@ -179,14 +225,12 @@ mod tests {
         w("Amy_2025-12-31_aaa.html", "last year");
         w("Amy_2026-10-10_aaa.html", "yesterday");
         w("Amy_2026-10-11_aaa.html", "today");
-        w("091026_old.html", &page("2026-09-02T10:00:00+00:00"));
-        w("old_single.html", &page("2026-09-01T10:00:00+00:00"));
-        w("notes.html", "not a history page");
+        w("notes.html", "not a day file");
         w("readme.txt", "not html");
-        assert_eq!(roll_over(&dir, today), 6);
+        assert_eq!(roll_over(&dir, today), 4);
         assert_eq!(
             names(&dir.join("Chatlogs_2026.zip")),
-            ["091026_old.html", "Amy_2026-10-09_aaa.html", "Amy_Grp2_2026-10-09_ccc.html", "Bob_2026-10-08_bbb.html", "old_single.html"]
+            ["Amy_2026-10-09_aaa.html", "Amy_Grp2_2026-10-09_ccc.html", "Bob_2026-10-08_bbb.html"]
         );
         assert_eq!(names(&dir.join("Chatlogs_2025.zip")), ["Amy_2025-12-31_aaa.html"]);
         let mut left: Vec<_> = fs::read_dir(&dir).unwrap().map(|e| e.unwrap().file_name().into_string().unwrap()).collect();
@@ -220,14 +264,14 @@ mod tests {
         let dir = temp();
         let (name, path) = ("091026_a.html", dir.join("091026_a.html"));
         fs::write(&path, "one").unwrap();
-        archive_file(&dir, &path, name, 2026).unwrap();
+        archive_year(&dir, 2026, &[name.to_string()]).unwrap();
         fs::write(&path, "two").unwrap();
-        archive_file(&dir, &path, name, 2026).unwrap();
+        archive_year(&dir, 2026, &[name.to_string()]).unwrap();
         let zip = dir.join(archive_name(2026));
         assert_eq!(names(&zip), ["091026_a.html", "091026_a_2.html"]);
-        archive_file(&dir, &path, name, 2026).unwrap(); // same content again: done, no third entry
+        archive_year(&dir, 2026, &[name.to_string()]).unwrap(); // same content again: done, no third entry
         fs::write(&path, "one").unwrap();
-        archive_file(&dir, &path, name, 2026).unwrap();
+        archive_year(&dir, 2026, &[name.to_string()]).unwrap();
         assert_eq!(names(&zip).len(), 2);
         let mut a = ZipArchive::new(File::open(&zip).unwrap()).unwrap();
         let mut text = String::new();

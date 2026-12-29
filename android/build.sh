@@ -27,7 +27,7 @@ case "$profile" in
 esac
 
 toolchain="$(ls -d "$ANDROID_NDK_HOME"/toolchains/llvm/prebuilt/* | head -n 1)"
-jni="$here/app/src/main/jniLibs"
+jni="$here/../target/android/jniLibs"
 
 cd "$here/.."
 # one cargo-ndk run per ABI, because the C library paths differ per ABI
@@ -59,9 +59,9 @@ TOML
 done
 
 # version of the app (2026.N) and its code (N): a later build must have a higher code to install over an older one
-version="$(sed -n 's/.*VERSION: &str = "\([0-9.]*\)".*/\1/p' "$here/../app/src/view_data.rs" | head -n 1)"
-[ -n "$version" ] || fail "VERSION not found in app/src/view_data.rs"
+version="$(tr -d '\r' < "$here/../Cargo.toml" | sed -n 's/^version = "\([0-9]*\.[0-9]*\)\.0"$/\1/p' | head -n 1)"
+[ -n "$version" ] || fail "app version (year.N.0) not found in the root Cargo.toml"
 
 cd "$here"
 gradle "$task" -PappVersion="$version" -PappCode="${version##*.}"
-echo "APK: $here/app/build/outputs/apk/$profile/"
+echo "APK: $(cd "$here/.." && pwd)/target/android/build/outputs/apk/$profile/"

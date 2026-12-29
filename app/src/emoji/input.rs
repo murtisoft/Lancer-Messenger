@@ -51,10 +51,11 @@ impl Edit {
     /// tabs become a space, other control characters are dropped.
     pub fn insert(&mut self, s: &str) {
         let s = sanitize(s);
-        let (a, b) = self.range();
-        if s.is_empty() && a == b {
+        // lone Shift, F-keys and the like arrive as text with nothing printable: keep the selection
+        if s.is_empty() {
             return;
         }
+        let (a, b) = self.range();
         self.text.replace_range(a..b, &s);
         self.cursor = a + s.len();
         self.anchor = self.cursor;

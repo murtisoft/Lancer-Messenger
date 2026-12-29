@@ -177,27 +177,15 @@ mod tests {
     fn a_source_is_asked_only_as_often_as_the_card_needs_audio() {
         let mut ring = RingBuffer::new(SAMPLE_RATE as usize);
         let mut out = vec![0f32; 960]; // a 10 ms card block
-        let asked = std::rc::Rc::new(std::cell::Cell::new(0));
+        let asked = Arc::new(std::sync::atomic::AtomicUsize::new(0));
         let counter = asked.clone();
-        // not Send because of the Rc: build the closure type by hand for this test
-        let mut next: Box<dyn FnMut() -> Option<Vec<f32>>> = Box::new(move || {
-            counter.set(counter.get() + 1);
+        let mut next: Source = Box::new(move || {
+            counter.fetch_add(1, Ordering::Relaxed);
             Some(vec![0.5; 1920]) // one 20 ms frame
         });
-        let mut pull_with = |ring: &mut RingBuffer<f32>, out: &mut [f32]| {
-            while ring.len() < out.len() {
-                match next() {
-                    Some(f) if !f.is_empty() => {
-                        ring.push_slice(&f);
-                    }
-                    _ => break,
-                }
-            }
-            ring.pop_slice(out)
-        };
         for block in 1..=4 {
-            assert_eq!(pull_with(&mut ring, &mut out), 960);
-            assert_eq!(asked.get(), (block + 1) / 2, "one frame feeds two 10 ms blocks");
+            assert_eq!(pull(&mut ring, &mut out, &mut next), 960);
+            assert_eq!(asked.load(Ordering::Relaxed), (block + 1) / 2, "one frame feeds two 10 ms blocks");
         }
     }
 

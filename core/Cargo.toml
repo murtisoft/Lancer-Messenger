@@ -1,6 +1,7 @@
 [package]
 name = "lancer-core"
-version.workspace = true
+# Not the app version: bump by hand when the core API or the wire format changes.
+version = "0.1.1"
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
@@ -24,13 +25,15 @@ cpal = "0.15"
 audiopus = "0.3.0-rc.0"
 chacha20poly1305 = "0.10"
 hkdf = "0.12"
-image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp"] }
+image = { version = "0.25.5", default-features = false, features = ["png", "jpeg", "webp", "bmp", "gif"] }
 # previews of pictures sent with file requests (lossy WebP needs libwebp; the image crate only writes lossless)
 webp = { version = "0.3", default-features = false }
 base64 = "0.22"
 # the first picture of a video for its preview: H.264 in MP4/MOV, without ffmpeg (openh264 builds its C++ source)
 openh264 = "0.6"
 mp4 = "0.14"
+# MKV/WebM container for the first picture of a video (VP8 via video/codec.rs, H.264 via openh264)
+matroska-demuxer = "0.7"
 # yearly chat log archives (pure Rust deflate, no zstd/bzip2 C code)
 zip = { version = "2", default-features = false, features = ["deflate"] }
 libvpx-native-sys = "5.0.17"

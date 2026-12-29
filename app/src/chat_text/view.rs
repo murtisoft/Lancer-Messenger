@@ -7,8 +7,8 @@ use slint::Model;
 
 use super::doc::{Block, Kind};
 use super::geometry::{self, Body, Geometry, Metrics, Row, Size};
-use super::shape::{LineParams, Shaped, Shaper, Style};
-use crate::ChatMessage;
+use super::shape::{LineParams, Shaped, Shaper, Style, Tint};
+use crate::{links, ChatMessage};
 
 // These mirror `Theme` and `message-item.slint`: change them together.
 const FONT_MD: f32 = 15.0;
@@ -24,7 +24,7 @@ const ACCENT_HOVER: [u8; 3] = [0x6b, 0x77, 0xf5];
 /// The date of a day rule stays a native `Text` of this height.
 const DAY_TEXT: f32 = 15.0;
 
-fn metrics(touch: bool) -> Metrics {
+fn metrics() -> Metrics {
     Metrics {
         pad: PAD,
         row_gap: 8.0,
@@ -35,7 +35,6 @@ fn metrics(touch: bool) -> Metrics {
         row_bottom: 2.0,
         line_gap: 2.0,
         header_gap: 8.0,
-        link_height: if touch { 32.0 } else { 20.0 },
         rule_height: 9.0,
         day_top: 8.0,
         day_bottom: 4.0,
@@ -48,7 +47,6 @@ pub struct Viewport {
     /// Width of the list without the scrollbar.
     pub width: f32,
     pub scale: f32,
-    pub touch: bool,
 }
 
 #[derive(Default)]
@@ -56,6 +54,8 @@ pub struct ChatText {
     shaper: Shaper,
     pub blocks: Vec<Block>,
     pub shaped: Vec<Rc<Shaped>>,
+    /// Per block: the byte ranges of its links, in the order of the row's `link-targets`.
+    pub ranges: Vec<Vec<(usize, usize)>>,
     pub geometry: Geometry,
 }
 
@@ -65,11 +65,12 @@ impl ChatText {
     pub fn layout(&mut self, rows: &[ChatMessage], view: &Viewport, card_height: impl Fn(&str) -> f32) -> Option<()> {
         self.blocks.clear();
         self.shaped.clear();
+        self.ranges.clear();
         self.geometry = Geometry::default();
         if view.width <= 0.0 || view.scale <= 0.0 {
             return None;
         }
-        let m = metrics(view.touch);
+        let m = metrics();
         let mut out = Vec::with_capacity(rows.len());
         for (i, msg) in rows.iter().enumerate() {
             out.push(self.row(&m, view, i, msg, &card_height)?);
@@ -125,25 +126,68 @@ impl ChatText {
         } else if msg.is_rule {
             Body::Rule
         } else {
-            Body::Text(self.block(i, Kind::Body, &msg.text, (FONT_MD, SECONDARY, false), Some(column), scale)?)
-        };
-        let mut links = Vec::new();
-        if !msg.is_file && !msg.is_rule {
-            for link in msg.link_texts.iter() {
-                links.push(self.block(i, Kind::Link, &link, (FONT_SM, ACCENT_HOVER, false), Some(column), scale)?);
+            // links are coloured inside the text, one pass
+            let mut tints: Vec<Tint> = Vec::new();
+            if msg.link_targets.row_count() > 0 {
+                let mut at = 0;
+                for piece in links::parse(&msg.text) {
+                    match piece {
+                        links::Piece::Text(t) => at += t.len(),
+                        links::Piece::Link { text, .. } => {
+                            tints.push((at, at + text.len(), ACCENT_HOVER));
+                            at += text.len();
+                        }
+                    }
+                }
             }
-        }
-        Some(Row::Message { header, gutter, ticks, body, links })
+            Body::Text(self.tinted(i, Kind::Body, &msg.text, (FONT_MD, SECONDARY, false), Some(column), scale, &tints)?)
+        };
+        Some(Row::Message { header, gutter, ticks, body })
     }
 
     /// Shape one block and number it. `look` is `(font size, colour, bold)`.
     fn block(&mut self, row: usize, kind: Kind, text: &str, look: (f32, [u8; 3], bool), wrap: Option<f32>, scale: f32) -> Option<Size> {
+        self.tinted(row, kind, text, look, wrap, scale, &[])
+    }
+
+    /// `block` with the byte ranges of `tints` in their own colour (the links of a message).
+    #[allow(clippy::too_many_arguments)]
+    fn tinted(&mut self, row: usize, kind: Kind, text: &str, look: (f32, [u8; 3], bool), wrap: Option<f32>, scale: f32, tints: &[Tint]) -> Option<Size> {
         let (font_px, color, bold) = look;
         let params = LineParams { font_px, line_factor: LINE_FACTOR, color, scale };
-        let shaped = self.shaper.shape(text, &Style { params, wrap, bold })?;
+        let shaped = self.shaper.shape_tinted(text, &Style { params, wrap, bold }, tints)?;
         let size = Size { w: shaped.width, h: shaped.height };
         self.blocks.push(Block { row, kind, text: text.to_owned() });
+        self.ranges.push(tints.iter().map(|&(s, e, _)| (s, e)).collect());
         self.shaped.push(shaped);
         Some(size)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::emoji::render;
+
+    #[test]
+    fn a_link_is_one_range_of_the_body_and_not_a_block_of_its_own() {
+        if !render::with(|r| r.has_font()) {
+            return; // no fonts on this machine
+        }
+        let targets: Vec<slint::SharedString> = vec!["https://a.com".into()];
+        let msg = ChatMessage {
+            text: "see https://a.com now".into(),
+            sender: "A".into(),
+            time: "10:00".into(),
+            link_targets: slint::ModelRc::new(slint::VecModel::from(targets)),
+            ..Default::default()
+        };
+        let mut text = ChatText::default();
+        text.layout(&[msg], &Viewport { width: 400.0, scale: 1.0 }, |_| 0.0).expect("lays out");
+        // sender, time, body: the text once
+        assert_eq!(text.blocks.iter().map(|b| b.kind).collect::<Vec<_>>(), [Kind::Sender, Kind::Time, Kind::Body]);
+        assert_eq!(text.blocks[2].text, "see https://a.com now");
+        assert_eq!(text.ranges[2], [(4, 17)]);
+        assert!(text.ranges[0].is_empty() && text.ranges[1].is_empty());
     }
 }

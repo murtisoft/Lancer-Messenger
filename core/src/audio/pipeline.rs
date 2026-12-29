@@ -9,7 +9,7 @@ use anyhow::Result;
 
 use super::{
     crypto::VoiceKeys,
-    jitter::{JitterBuffer, JitterStats, Playout, PushOutcome},
+    jitter::{JitterBuffer, Playout, PushOutcome},
     opus::{VoiceDecoder, VoiceEncoder, FRAME_LEN, FRAME_SAMPLES},
     packet::VoicePacket,
 };
@@ -71,12 +71,6 @@ impl RxPipeline {
         self.jitter.push(packet.seq, packet.payload)
     }
 
-    /// A datagram arrived. Errors mean it was damaged, forged or from another call: ignore it.
-    pub fn receive(&mut self, bytes: &[u8]) -> Result<PushOutcome> {
-        let packet = self.keys.open(bytes)?;
-        Ok(self.jitter.push(packet.seq, packet.payload))
-    }
-
     /// Call every 20 ms. `Some(frame)`: `FRAME_LEN` interleaved stereo samples to play (a concealed frame if a
     /// packet was lost); `None`: nothing to play, output silence.
     pub fn next_frame(&mut self) -> Option<Vec<f32>> {
@@ -85,10 +79,6 @@ impl RxPipeline {
             Playout::Lost => self.dec.conceal().ok(),
             Playout::Idle => None,
         }
-    }
-
-    pub fn stats(&self) -> JitterStats {
-        self.jitter.stats
     }
 }
 
@@ -102,6 +92,12 @@ mod tests {
         let tx = TxPipeline::new(Arc::new(VoiceKeys::derive(&secret, true))).unwrap();
         let rx = RxPipeline::new(Arc::new(VoiceKeys::derive(&secret, false))).unwrap();
         (tx, rx)
+    }
+
+    /// What the receiving task does with a datagram.
+    fn receive(rx: &mut RxPipeline, bytes: &[u8]) -> Result<PushOutcome> {
+        let packet = rx.keys().open(bytes)?;
+        Ok(rx.accept(packet))
     }
 
     fn tone(n: usize) -> Vec<f32> {
@@ -118,7 +114,7 @@ mod tests {
         assert_eq!(packets.len(), 3);
         assert!(rx.next_frame().is_none(), "still buffering");
         for p in &packets {
-            assert_eq!(rx.receive(p).unwrap(), PushOutcome::Queued);
+            assert_eq!(receive(&mut rx, p).unwrap(), PushOutcome::Queued);
         }
         for _ in 0..3 {
             assert_eq!(rx.next_frame().unwrap().len(), FRAME_LEN);
@@ -129,14 +125,14 @@ mod tests {
     fn voice_pipeline_conceals_a_lost_packet_and_ignores_garbage() {
         let (mut tx, mut rx) = pair();
         let packets = tx.push(&tone(FRAME_LEN * 5)).unwrap();
-        assert!(rx.receive(&[1, 2, 3]).is_err());
+        assert!(receive(&mut rx, &[1, 2, 3]).is_err());
         for p in packets.iter().enumerate().filter(|(i, _)| *i != 2).map(|(_, p)| p) {
-            rx.receive(p).unwrap();
+            receive(&mut rx, p).unwrap();
         }
         for _ in 0..5 {
             assert_eq!(rx.next_frame().unwrap().len(), FRAME_LEN);
         }
-        assert_eq!(rx.stats().lost, 1);
+        assert_eq!(rx.jitter.stats.lost, 1);
     }
 
     #[test]
@@ -145,7 +141,7 @@ mod tests {
         // sound on the left only, interleaved
         let left_only: Vec<f32> = (0..FRAME_SAMPLES * 8).flat_map(|i| [0.4 * (i as f32 * 0.05).sin(), 0.0]).collect();
         for p in tx.push(&left_only).unwrap() {
-            rx.receive(&p).unwrap();
+            receive(&mut rx, &p).unwrap();
         }
         let mut last = Vec::new();
         while let Some(f) = rx.next_frame() {

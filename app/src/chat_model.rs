@@ -8,7 +8,7 @@ use chrono::{DateTime, Local};
 use lancer_core::{identity::UserId, layout::Slot, model::ChatId};
 use slint::{ModelRc, VecModel};
 
-use crate::ChatMessage;
+use crate::{i18n::tr_args, ChatMessage};
 
 /// One chat line kept in memory.
 #[derive(Clone, Debug, PartialEq)]
@@ -66,20 +66,30 @@ pub use lancer_core::layout::{split_rules, Part};
 /// System line when a group member connects or disconnects.
 pub fn member_note(name: &str, joined: bool) -> String {
     if joined {
-        format!("{name} connected to the group chat")
+        tr_args("{} connected to the group chat", &[name])
     } else {
-        format!("{name} went offline and was removed from the group chat")
+        tr_args("{} went offline and was removed from the group chat", &[name])
     }
 }
 
 /// System line when a member leaves the group chat on purpose.
 pub fn quit_note(name: &str) -> String {
-    format!("{name} left the group chat")
+    tr_args("{} left the group chat", &[name])
+}
+
+/// System line for a member the connection check left out of a new group chat or an invite.
+/// `cannot_reach` empty = it did not answer.
+pub fn left_out_note(name: &str, cannot_reach: &[String]) -> String {
+    if cannot_reach.is_empty() {
+        tr_args("{} was left out: did not answer", &[name])
+    } else {
+        tr_args("{} was left out: can't reach {}", &[name, &cannot_reach.join(", ")])
+    }
 }
 
 /// System line when a peer's security key changed (it was accepted automatically).
 pub fn key_changed_note(name: &str) -> String {
-    format!("{name}'s security key changed and was accepted automatically (normal after a reinstall)")
+    tr_args("{}'s security key changed and was accepted automatically (normal after a reinstall)", &[name])
 }
 
 /// Message text as it should be sent: trimmed; `None` when nothing is left.
@@ -151,8 +161,8 @@ pub fn peer_left(open: Option<&ChatId>, connected: impl Fn(&UserId) -> bool) -> 
 /// The system line for a nudge we received.
 pub fn nudge_note(sender: &str, chat: &ChatId) -> String {
     match chat {
-        ChatId::Direct(_) => format!("{sender} nudged you"),
-        ChatId::GroupChat(_) => format!("{sender} nudged the group chat"),
+        ChatId::Direct(_) => tr_args("{} nudged you", &[sender]),
+        ChatId::GroupChat(_) => tr_args("{} nudged the group chat", &[sender]),
     }
 }
 
@@ -202,31 +212,6 @@ mod tests {
         assert_eq!(quit_note("Amy"), "Amy left the group chat");
         let l = Line::system_note("hello".into(), "10:00".into());
         assert!(l.system && !l.outgoing && l.file.is_none() && l.text == "hello");
-    }
-
-    #[test]
-    fn plain_text_is_one_untouched_part() {
-        assert_eq!(split_rules("hello\nworld"), vec![Part::Text("hello\nworld".into())]);
-        assert_eq!(split_rules(""), vec![Part::Text(String::new())]);
-        assert_eq!(split_rules("a -- b"), vec![Part::Text("a -- b".into())]);
-    }
-
-    #[test]
-    fn rule_lines_are_two_or_more_of_one_char() {
-        for s in ["--", "==", "__", "-----", " -- ", "=====\r"] {
-            assert_eq!(split_rules(s), vec![Part::Rule], "{s:?}");
-        }
-        for s in ["-", "=", "_", "-=", "--x", "- -"] {
-            assert_eq!(split_rules(s), vec![Part::Text(s.into())], "{s:?}");
-        }
-    }
-
-    #[test]
-    fn rules_split_the_text_around_them() {
-        assert_eq!(split_rules("a\n--\nb"), vec![Part::Text("a".into()), Part::Rule, Part::Text("b".into())]);
-        assert_eq!(split_rules("a\n--\n==\nb"), vec![Part::Text("a".into()), Part::Rule, Part::Rule, Part::Text("b".into())]);
-        assert_eq!(split_rules("--\nb"), vec![Part::Rule, Part::Text("b".into())]);
-        assert_eq!(split_rules("a\n__"), vec![Part::Text("a".into()), Part::Rule]);
     }
 
     #[test]

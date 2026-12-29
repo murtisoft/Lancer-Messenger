@@ -6,7 +6,10 @@ use lancer_core::{
     notify::NotifyEvent,
 };
 
-use crate::platform::NotifyChannel;
+use crate::{
+    i18n::{tr, tr_args},
+    platform::NotifyChannel,
+};
 
 const MAX_BODY_CHARS: usize = 120;
 
@@ -50,7 +53,7 @@ pub fn truncate_chars(s: &str, max: usize) -> String {
 /// (title, body) for a received message. Groups show "Sender in Group chat".
 pub fn message_content(sender: &str, group: Option<&str>, text: &str) -> (String, String) {
     let title = match group {
-        Some(g) => format!("{sender} in {g}"),
+        Some(g) => tr_args("{} in {}", &[sender, g]),
         None => sender.to_string(),
     };
     (title, truncate_chars(text.trim(), MAX_BODY_CHARS))
@@ -60,9 +63,8 @@ pub fn message_content(sender: &str, group: Option<&str>, text: &str) -> (String
 /// Messages are handled separately because the text is not part of `NotifyEvent`.
 pub fn event_content(ev: &NotifyEvent, name: &str) -> Option<(String, String)> {
     match ev {
-        NotifyEvent::IncomingCall { .. } => Some(("Incoming call".into(), format!("{name} is calling you"))),
-        NotifyEvent::FileOffer { .. } => Some(("File offer".into(), format!("{name} wants to send you a file"))),
-        NotifyEvent::Nudge { .. } => Some(("Nudge".into(), format!("{name} nudged you"))),
+        NotifyEvent::IncomingCall { .. } => Some((tr("Incoming call"), tr_args("{} is calling you", &[name]))),
+        NotifyEvent::FileOffer { .. } => Some((tr("File offer"), tr_args("{} wants to send you a file", &[name]))),
         _ => None,
     }
 }
@@ -101,9 +103,9 @@ mod tests {
         let u = UserId("a@b".into());
         assert!(event_content(&NotifyEvent::IncomingCall { from: u.clone() }, "Amy").is_some());
         assert!(event_content(&NotifyEvent::FileOffer { from: u.clone() }, "Amy").is_some());
-        assert!(event_content(&NotifyEvent::Nudge { from: u.clone() }, "Amy").is_some());
         for ev in [
             NotifyEvent::MessageReceived { from: u.clone() },
+            NotifyEvent::Nudge { from: u.clone() },
             NotifyEvent::PeerOnline { peer: u.clone() },
             NotifyEvent::CallEnded { peer: u.clone() },
             NotifyEvent::FileComplete { peer: u.clone() },

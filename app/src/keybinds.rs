@@ -49,7 +49,7 @@ impl Action {
 }
 
 /// One key with its modifiers. `key` is canonical: one upper-case character, `Space`, `Enter`,
-/// `Tab` or `F1`..`F24`.
+/// `Tab`, a navigation key (`NAV_KEYS`) or `F1`..`F24`.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct Chord {
     pub ctrl: bool,
@@ -90,6 +90,13 @@ impl Chord {
         Some(chord)
     }
 
+    /// Whether this can be a global shortcut without stealing typing: it has Ctrl, Alt or Meta, or is a
+    /// function key.
+    pub fn bindable(&self) -> bool {
+        let function_key = self.key.len() > 1 && self.key.strip_prefix('F').is_some_and(|n| n.parse::<u8>().is_ok());
+        self.ctrl || self.alt || self.meta || function_key
+    }
+
     /// `Ctrl + Alt + Shift + Meta + Key`, only the parts that are set.
     pub fn format(&self) -> String {
         let mut parts = Vec::new();
@@ -103,6 +110,8 @@ impl Chord {
     }
 }
 
+const NAV_KEYS: [&str; 10] = ["Up", "Down", "Left", "Right", "Home", "End", "PageUp", "PageDown", "Insert", "Delete"];
+
 fn canonical_key(word: &str) -> Option<String> {
     let lower = word.trim().to_lowercase();
     match lower.as_str() {
@@ -112,12 +121,16 @@ fn canonical_key(word: &str) -> Option<String> {
         "tab" => return Some("Tab".into()),
         _ => {}
     }
+    if let Some(name) = NAV_KEYS.iter().find(|n| n.eq_ignore_ascii_case(&lower)) {
+        return Some(name.to_string());
+    }
     if let Some(n) = lower.strip_prefix('f').filter(|d| !d.is_empty() && d.chars().all(|c| c.is_ascii_digit())) {
         return n.parse::<u32>().ok().filter(|n| (1..=24).contains(n)).map(|n| format!("F{n}"));
     }
     let mut chars = word.trim().chars();
     match (chars.next(), chars.next()) {
-        (Some(c), None) if !c.is_control() && !c.is_whitespace() => {
+        // private-use characters are how Slint reports special keys (Menu, Pause, ScrollLock)
+        (Some(c), None) if !c.is_control() && !c.is_whitespace() && !('\u{E000}'..='\u{F8FF}').contains(&c) => {
             // upper case, unless that makes several characters (`ß` -> `SS`): such a key stays as typed
             let mut up = c.to_uppercase();
             match (up.next(), up.next()) {
@@ -161,16 +174,16 @@ impl Keybinds {
         }
     }
 
-    /// Store what the key box produced, in canonical spelling; empty text or text that is not a key
-    /// combination leaves the action unbound.
-    pub fn set(&mut self, action: Action, text: &str) {
-        *self.slot(action) = Chord::parse(text).map(|c| c.format()).unwrap_or_default();
-    }
-
-    /// The `Clear` button.
-    #[cfg(test)]
-    pub fn clear(&mut self, action: Action) {
-        self.slot(action).clear();
+    /// Store what the key box produced, in canonical spelling; empty text unbinds. `false` (and the
+    /// binding stays as it was) for text that is not a bindable key combination.
+    pub fn set(&mut self, action: Action, text: &str) -> bool {
+        if text.trim().is_empty() {
+            self.slot(action).clear();
+            return true;
+        }
+        let Some(chord) = Chord::parse(text).filter(Chord::bindable) else { return false };
+        *self.slot(action) = chord.format();
+        true
     }
 
     /// The `Default` button.
@@ -183,15 +196,20 @@ impl Keybinds {
         Chord::parse(self.get(action))
     }
 
-    /// For a loaded file: every binding in canonical spelling; a non-empty one that cannot be read
-    /// goes back to its default, an empty one stays empty.
+    /// For a loaded file: every binding in canonical spelling; a non-empty one that cannot be bound
+    /// goes back to its default, an empty one stays empty. A combination held by an earlier action
+    /// (in `Action::ALL` order) is cleared from the later one.
     pub fn sanitized(mut self) -> Self {
         for action in Action::ALL {
             let text = self.get(action).to_string();
-            match Chord::parse(&text) {
+            match Chord::parse(&text).filter(Chord::bindable) {
                 Some(c) => *self.slot(action) = c.format(),
                 None if text.trim().is_empty() => self.slot(action).clear(),
                 None => self.reset(action),
+            }
+            let now = self.get(action);
+            if !now.is_empty() && Action::ALL.iter().take_while(|&&a| a != action).any(|&a| self.get(a) == now) {
+                self.slot(action).clear();
             }
         }
         self
@@ -228,7 +246,7 @@ mod tests {
         for (text, key) in [("space", "Space"), ("Enter", "Enter"), ("return", "Enter"), ("TAB", "Tab"), ("f1", "F1"), ("F12", "F12"), ("f24", "F24"), ("f", "F")] {
             assert_eq!(chord(text).key, key, "{text:?}");
         }
-        for bad in ["f0", "f25", "F100", "Esc", "Escape", "Backspace", "Home"] {
+        for bad in ["f0", "f25", "F100", "Esc", "Escape", "Backspace"] {
             assert_eq!(Chord::parse(bad), None, "{bad:?}");
         }
     }
@@ -273,9 +291,8 @@ mod tests {
         k.set(Action::Mic, "ctrl+shift+m");
         assert_eq!(k.get(Action::Mic), "Ctrl + Shift + M");
         k.set(Action::Speaker, "nonsense + words");
-        assert_eq!(k.get(Action::Speaker), "", "unreadable text leaves it unbound");
-        assert_eq!(k.chord(Action::Speaker), None);
-        k.clear(Action::Camera);
+        assert_eq!(k.get(Action::Speaker), "Ctrl + Alt + X", "unreadable text changes nothing");
+        k.set(Action::Camera, "");
         assert_eq!(k.get(Action::Camera), "");
         k.reset(Action::Camera);
         assert_eq!(k.get(Action::Camera), "Ctrl + Alt + C");

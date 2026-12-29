@@ -6,6 +6,7 @@ use std::rc::Rc;
 
 use crate::emoji::layout::TextLayout;
 pub use crate::emoji::line::LineParams;
+pub use crate::emoji::multiline::Tint;
 use crate::emoji::multiline::{render_tiles, TILE_H};
 use crate::emoji::to_slint;
 
@@ -39,13 +40,14 @@ struct Key {
     sizes: [u32; 4],
     color: [u8; 3],
     bold: bool,
+    tints: Vec<Tint>,
 }
 
 impl Key {
-    fn new(text: &str, s: &Style) -> Self {
+    fn new(text: &str, s: &Style, tints: &[Tint]) -> Self {
         let p = &s.params;
         let sizes = [p.font_px, p.line_factor, p.scale, s.wrap.unwrap_or(-1.0)].map(f32::to_bits);
-        Self { text: text.to_owned(), sizes, color: p.color, bold: s.bold }
+        Self { text: text.to_owned(), sizes, color: p.color, bold: s.bold, tints: tints.to_vec() }
     }
 }
 
@@ -58,13 +60,19 @@ pub struct Shaper {
 
 impl Shaper {
     /// `None` for unusable parameters.
+    #[cfg(test)]
     pub fn shape(&mut self, text: &str, style: &Style) -> Option<Rc<Shaped>> {
-        let key = Key::new(text, style);
+        self.shape_tinted(text, style, &[])
+    }
+
+    /// `shape` with the byte ranges of `tints` drawn in their own colour (links inside a message).
+    pub fn shape_tinted(&mut self, text: &str, style: &Style, tints: &[Tint]) -> Option<Rc<Shaped>> {
+        let key = Key::new(text, style, tints);
         if let Some((shaped, used)) = self.cache.get_mut(&key) {
             *used = true;
             return Some(shaped.clone());
         }
-        let (bitmaps, layout) = render_tiles(text, &style.params, style.wrap, style.bold)?;
+        let (bitmaps, layout) = render_tiles(text, &style.params, style.wrap, style.bold, tints)?;
         let k = 1.0 / style.params.scale;
         let width = bitmaps.first()?.width() as f32 * k;
         let tiles: Vec<Tile> = bitmaps

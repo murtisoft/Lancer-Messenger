@@ -143,22 +143,33 @@ impl Drop for Encoder {
 
 pub struct Decoder {
     ctx: vpx_codec_ctx,
+    vp8: bool,
 }
 
 unsafe impl Send for Decoder {}
 
 impl Decoder {
     pub fn new() -> Result<Decoder, CodecError> {
-        unsafe {
-            let mut ctx = vpx_codec_ctx::default();
-            ok("dec_init", with_abi(VPX_DECODER_ABI_VERSION as c_int, |v| vpx_codec_dec_init_ver(&mut ctx, vpx_codec_vp8_dx(), ptr::null(), 0, v)))?;
-            Ok(Decoder { ctx })
-        }
+        unsafe { Self::open(vpx_codec_vp8_dx(), true) }
+    }
+
+    /// A VP9 decoder (only the previews of video files use it; calls send VP8).
+    pub fn new_vp9() -> Result<Decoder, CodecError> {
+        unsafe { Self::open(vpx_codec_vp9_dx(), false) }
+    }
+
+    unsafe fn open(iface: *const vpx_codec_iface_t, vp8: bool) -> Result<Decoder, CodecError> {
+        let mut ctx = vpx_codec_ctx::default();
+        ok("dec_init", with_abi(VPX_DECODER_ABI_VERSION as c_int, |v| vpx_codec_dec_init_ver(&mut ctx, iface, ptr::null(), 0, v)))?;
+        Ok(Decoder { ctx, vp8 })
     }
 
     /// Decode one compressed frame. `None` = the stream produced no picture (e.g. waiting for a keyframe).
     /// An error means the data was corrupt: the caller asks for a keyframe.
     pub fn decode(&mut self, data: &[u8]) -> Result<Option<I420>, CodecError> {
+        if self.vp8 {
+            check_vp8_size(data)?; // before libvpx allocates buffers of that size
+        }
         unsafe {
             ok("decode", vpx_codec_decode(&mut self.ctx, data.as_ptr(), data.len() as _, ptr::null_mut(), 0))?;
             let mut iter: vpx_codec_iter_t = ptr::null();
@@ -189,6 +200,22 @@ impl Drop for Decoder {
             vpx_codec_destroy(&mut self.ctx);
         }
     }
+}
+
+/// Refuse a VP8 keyframe with an unusable size in its header (only keyframes set the size):
+/// 3-byte frame tag (bit 0 clear = keyframe), start code, then 14-bit width and height.
+fn check_vp8_size(data: &[u8]) -> Result<(), CodecError> {
+    if data.first().map_or(true, |tag| tag & 1 != 0) {
+        return Ok(());
+    }
+    let Some(&[0x9d, 0x01, 0x2a, w0, w1, h0, h1]) = data.get(3..10) else {
+        return Err(CodecError::BadPicture("bad keyframe header".into()));
+    };
+    let (w, h) = (u32::from(u16::from_le_bytes([w0, w1]) & 0x3fff), u32::from(u16::from_le_bytes([h0, h1]) & 0x3fff));
+    if w == 0 || h == 0 || w > MAX_DIMENSION || h > MAX_DIMENSION {
+        return Err(CodecError::BadPicture(format!("keyframe of {w}x{h}")));
+    }
+    Ok(())
 }
 
 /// Copy a strided plane into a tightly packed buffer.

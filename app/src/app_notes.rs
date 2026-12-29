@@ -5,6 +5,7 @@ use lancer_core::{identity::UserId, model::ChatId};
 
 use crate::{
     chat_model::{format_time, key_changed_note, member_note, quit_note, Line},
+    i18n::tr,
     platform::NotifyChannel,
     view_data::fallback_name,
     App, Pane,
@@ -42,25 +43,26 @@ impl App {
         let chat = ChatId::Direct(peer.clone());
         let text = key_changed_note(&self.display_name(peer));
         self.add_line(chat.clone(), Line::system_note(text.clone(), format_time(chrono::Local::now())));
-        self.toast(NotifyChannel::Messages, Some(&chat), Some(&chat), "Security warning", &text);
+        self.toast(NotifyChannel::Messages, Some(&chat), Some(&chat), &tr("Security warning"), &text);
     }
 
     /// We left a group chat: drop it from the list and show the empty chat area.
     pub(crate) fn group_chat_left(&mut self, id: uuid::Uuid) {
         self.groups.retain(|g| g.id != id);
-        if self.selected == Some(ChatId::GroupChat(id)) {
-            self.selected = None;
-        }
         if let Some(ui) = self.ui.upgrade() {
             ui.set_pane(Pane::Chat);
         }
-        self.rebuild();
+        if self.selected == Some(ChatId::GroupChat(id)) {
+            self.close_open_chat();
+        } else {
+            self.rebuild();
+        }
     }
 
     pub(crate) fn chat_name(&self, chat: &ChatId) -> String {
         match chat {
             ChatId::Direct(id) => self.display_name(id),
-            ChatId::GroupChat(g) => self.groups.iter().find(|x| x.id == *g).map(|x| x.name.clone()).unwrap_or_else(|| "the group chat".into()),
+            ChatId::GroupChat(g) => self.groups.iter().find(|x| x.id == *g).map(|x| x.name.clone()).unwrap_or_else(|| tr("the group chat")),
         }
     }
 }

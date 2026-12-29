@@ -9,7 +9,7 @@ use std::{
         atomic::{AtomicBool, Ordering},
         mpsc, Arc,
     },
-    thread::{self, JoinHandle},
+    thread,
     time::{Duration, Instant},
 };
 
@@ -20,6 +20,7 @@ use xcap::{Monitor, Window};
 use super::{
     frame::{Frame, MAX_DIMENSION},
     slot::FrameSlot,
+    Opening, Worker,
 };
 
 pub const DEFAULT_FPS: u32 = 10;
@@ -139,54 +140,39 @@ impl Target {
     }
 }
 
+/// Marks a `Worker` as a screen capture.
+pub enum ScreenKind {}
+
 /// A running screen capture; stops on `stop` or drop.
-pub struct ScreenCapture {
-    stop: Arc<AtomicBool>,
-    thread: Option<JoinHandle<()>>,
-}
+pub type ScreenCapture = Worker<ScreenKind>;
 
 impl ScreenCapture {
-    /// Start grabbing `source` into `slot` at `fps` (1..=30). Returns once the first picture is in.
+    /// Start grabbing `source` into `slot` at `fps` (1..=30) on its own thread. Returns at once;
+    /// the source counts as open once the first picture is in.
     #[cfg(not(target_os = "android"))]
-    pub fn start(source: ScreenSource, slot: FrameSlot, fps: u32) -> Result<ScreenCapture> {
+    pub fn open(source: ScreenSource, slot: FrameSlot, fps: u32) -> Result<Opening<ScreenCapture>> {
         let stop = Arc::new(AtomicBool::new(false));
-        let (opened_tx, opened_rx) = mpsc::channel::<Result<(), String>>();
+        let (opened_tx, opened) = mpsc::channel::<Result<(), String>>();
         let period = Duration::from_secs_f64(1.0 / fps.clamp(1, 30) as f64);
         let thread = thread::Builder::new().name("screen".into()).spawn({
             let stop = stop.clone();
             move || capture_loop(source, slot, period, stop, opened_tx)
         })?;
-        match opened_rx.recv_timeout(OPEN_TIMEOUT) {
-            Ok(Ok(())) => Ok(ScreenCapture { stop, thread: Some(thread) }),
-            Ok(Err(e)) => Err(anyhow!(e)).context("cannot capture the screen"),
-            Err(_) => {
-                stop.store(true, Ordering::Relaxed);
-                Err(anyhow!("the first picture took longer than {} s", OPEN_TIMEOUT.as_secs()))
-            }
-        }
+        Ok(Opening {
+            stop,
+            thread: Some(thread),
+            opened,
+            since: Instant::now(),
+            timeout: OPEN_TIMEOUT,
+            failed: "cannot capture the screen",
+            late: "the first picture took too long",
+            build: Worker::new,
+        })
     }
 
     #[cfg(target_os = "android")]
-    pub fn start(_source: ScreenSource, _slot: FrameSlot, _fps: u32) -> Result<ScreenCapture> {
+    pub fn open(_source: ScreenSource, _slot: FrameSlot, _fps: u32) -> Result<Opening<ScreenCapture>> {
         Err(anyhow!("screen capture is not available on Android"))
-    }
-
-    /// False once the capture ended by itself (window closed) or was stopped.
-    pub fn is_running(&self) -> bool {
-        self.thread.as_ref().is_some_and(|t| !t.is_finished())
-    }
-
-    pub fn stop(&mut self) {
-        self.stop.store(true, Ordering::Relaxed);
-        if let Some(t) = self.thread.take() {
-            let _ = t.join();
-        }
-    }
-}
-
-impl Drop for ScreenCapture {
-    fn drop(&mut self) {
-        self.stop();
     }
 }
 
@@ -194,6 +180,9 @@ impl Drop for ScreenCapture {
 fn capture_loop(source: ScreenSource, slot: FrameSlot, period: Duration, stop: Arc<AtomicBool>, opened: mpsc::Sender<Result<(), String>>) {
     let target = match Target::find(source).and_then(|t| t.grab().map(|first| (t, first))) {
         Ok((target, first)) => {
+            if stop.load(Ordering::Relaxed) {
+                return; // the opening was dropped or timed out: nothing may be sent
+            }
             slot.put(first);
             let _ = opened.send(Ok(()));
             target
@@ -209,7 +198,9 @@ fn capture_loop(source: ScreenSource, slot: FrameSlot, period: Duration, stop: A
         match target.grab() {
             Ok(frame) => {
                 errors = 0;
-                slot.put(frame);
+                if !stop.load(Ordering::Relaxed) {
+                    slot.put(frame);
+                }
             }
             Err(e) => {
                 errors += 1;
@@ -222,7 +213,9 @@ fn capture_loop(source: ScreenSource, slot: FrameSlot, period: Duration, stop: A
         }
         thread::sleep(period.saturating_sub(started.elapsed()).max(Duration::from_millis(5)));
     }
-    slot.clear();
+    if !stop.load(Ordering::Relaxed) {
+        slot.clear(); // ended by itself; after a stop the slot belongs to the owner
+    }
 }
 
 #[cfg(test)]

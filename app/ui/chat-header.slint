@@ -1,0 +1,100 @@
+import { Tr } from "tr.slint";
+import { Theme } from "theme.slint";
+import { UserStatus } from "types.slint";
+import { Avatar } from "avatar.slint";
+import { ContextMenu, IconButton, KeyFocus } from "controls.slint";
+import { Icons } from "icons.slint";
+
+// A text-only button of the chat header (Invite, Leave, their menu).
+component TextButton inherits Rectangle {
+    in property <string> label;
+    in property <color> tint;
+    callback clicked();
+    width: 64px;
+    height: Theme.touch ? 44px : 28px;
+    border-radius: Theme.radius-md;
+    background: touch.has-hover ? Theme.bg-hover : transparent;
+    Text { x: 0; y: 0; width: parent.width; height: parent.height; text: root.label; color: root.tint; font-size: Theme.font-sm; horizontal-alignment: center; vertical-alignment: center; }
+    accessible-role: button;
+    accessible-label: root.label;
+    accessible-action-default => { root.clicked(); }
+    KeyFocus { border-radius: root.border-radius; activate => { root.clicked(); } }
+    touch := TouchArea { clicked => { root.clicked(); } }
+}
+
+export component ChatHeader inherits Rectangle {
+    in property <string> title;
+    in property <string> subtitle;
+    in property <string> title-initial;
+    in property <color> title-tint;
+    in property <image> title-avatar;
+    in property <bool> title-is-group-chat;
+    in property <UserStatus> title-status;
+    in property <bool> chat-open;
+    in property <bool> compact;   // little room: Invite and Leave move into a menu
+    in property <bool> calls-enabled;
+    in property <bool> nudge-enabled;
+    callback call-voice();
+    callback call-video();
+    callback nudge();
+    callback invite();
+    callback leave();
+
+    height: Theme.header-height;
+    background: Theme.bg-chat;
+    HorizontalLayout {
+        visible: root.chat-open;
+        padding-left: Theme.space-lg;
+        padding-right: Theme.space-md;
+        spacing: root.compact ? Theme.space-xs : Theme.space-md;
+        VerticalLayout {
+            alignment: center;
+            Avatar {
+                initial: root.title-is-group-chat ? "#" : root.title-initial;
+                tint: root.title-tint;
+                picture: root.title-avatar;
+                size: Theme.avatar-md;
+                show-status: !root.title-is-group-chat;
+                status: root.title-status;
+                ring: Theme.bg-chat;
+            }
+        }
+        VerticalLayout {
+            horizontal-stretch: 1;
+            alignment: center;
+            Rectangle {
+                height: 20px;
+                Text { x: 0; y: 0; width: parent.width; height: parent.height; text: root.title; color: Theme.text-primary; font-size: Theme.font-md; font-weight: 700; overflow: elide; vertical-alignment: center; }
+            }
+            Rectangle {
+                height: 16px;
+                Text { x: 0; y: 0; width: parent.width; height: parent.height; text: root.subtitle; color: Theme.text-muted; font-size: Theme.font-xs; overflow: elide; vertical-alignment: center; }
+            }
+        }
+        if root.title-is-group-chat && !root.compact: VerticalLayout {
+            alignment: center;
+            TextButton { label: Tr.t("+ Invite", @tr("ChatView" => "+ Invite")); tint: Theme.text-secondary; clicked => { root.invite(); } }
+        }
+        if root.title-is-group-chat && !root.compact: VerticalLayout {
+            alignment: center;
+            TextButton { label: Tr.t("Leave", @tr("ChatView" => "Leave")); tint: Theme.danger; clicked => { root.leave(); } }
+        }
+        VerticalLayout { alignment: center; IconButton { large: true; accessible-label: Tr.t("Nudge", @tr("ChatView" => "Nudge")); icon: Icons.nudge; icon-off: Icons.nudge-off; fallback: Icons.fallback-nudge; enabled: root.chat-open && root.nudge-enabled; clicked => { root.nudge(); } } }
+        VerticalLayout { alignment: center; IconButton { large: true; accessible-label: Tr.t("Voice call", @tr("ChatView" => "Voice call")); icon: Icons.call-voice; icon-off: Icons.call-voice-off; fallback: Icons.fallback-call-voice; enabled: root.calls-enabled; clicked => { root.call-voice(); } } }
+        VerticalLayout { alignment: center; IconButton { large: true; accessible-label: Tr.t("Video call", @tr("ChatView" => "Video call")); icon: Icons.call-video; icon-off: Icons.call-video-off; fallback: Icons.fallback-call-video; enabled: root.calls-enabled; clicked => { root.call-video(); } } }
+        if root.title-is-group-chat && root.compact: VerticalLayout {
+            alignment: center;
+            TextButton { width: self.height; label: "⋮"; accessible-label: Tr.t("Group options", @tr("ChatView" => "Group options")); tint: Theme.text-secondary; clicked => { group-menu.show(); } }
+        }
+    }
+    group-menu := ContextMenu {
+        x: parent.width - self.width - Theme.space-md;
+        y: Theme.header-height - 4px;
+        items: [Tr.t("+ Invite", @tr("ChatView" => "+ Invite")), Tr.t("Leave", @tr("ChatView" => "Leave"))];
+        enabled-items: [true, true];
+        chosen(i) => {
+            if (i == 0) { root.invite(); } else { root.leave(); }
+        }
+    }
+    Rectangle { y: parent.height - 1px; height: 1px; background: Theme.border; }
+}

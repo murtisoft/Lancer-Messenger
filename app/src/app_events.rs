@@ -14,20 +14,19 @@ use crate::{
     platform::NotifyChannel,
     sound, toast,
     view_data::fallback_name,
-    App,
+    App, Pane,
 };
 
 impl App {
     /// Sound for a notification, unless Busy or it is for the chat on screen.
     pub(crate) fn on_notify(&self, ev: &NotifyEvent) {
         self.flash_taskbar(ev);
-        // a nudge also arrives through `on_nudge_received`, which notifies Android itself
-        let skip = cfg!(target_os = "android") && matches!(ev, NotifyEvent::Nudge { .. });
+        // a nudge is toasted by `on_nudge_received`, which knows the chat it came in
         let who = match ev {
-            NotifyEvent::IncomingCall { from } | NotifyEvent::FileOffer { from } | NotifyEvent::Nudge { from } => Some(from),
+            NotifyEvent::IncomingCall { from } | NotifyEvent::FileOffer { from } => Some(from),
             _ => None,
         };
-        if let Some((title, body)) = who.filter(|_| !skip).and_then(|id| toast::event_content(ev, &self.display_name(id))) {
+        if let Some((title, body)) = who.and_then(|id| toast::event_content(ev, &self.display_name(id))) {
             let calls = matches!(ev, NotifyEvent::IncomingCall { .. });
             let channel = if calls { NotifyChannel::Calls } else { NotifyChannel::Messages };
             // a ringing call already fills the screen when the window is visible: only the hidden rule applies
@@ -58,6 +57,7 @@ impl App {
                 | NotifyEvent::GroupChatMessageReceived { .. }
                 | NotifyEvent::FileOffer { .. }
                 | NotifyEvent::Nudge { .. }
+                | NotifyEvent::IncomingCall { .. }
         );
         if !wanted || self.me.status == lancer_core::model::Status::Busy || self.window_focused() {
             return;
@@ -82,21 +82,31 @@ impl App {
 
     /// Close the open direct chat once its peer is offline. Also polled by `tick`, because a stealth peer
     /// that disconnects raises no presence event.
-    pub(crate) fn close_left_chat(&mut self) {
+    /// Returns whether the list was rebuilt, so that the caller need not do it again.
+    pub(crate) fn close_left_chat(&mut self) -> bool {
         // revealed stealth peers leave the list once they disconnect
         let before = self.online.len();
         let engine = &self.engine;
         self.online.retain(|id, p| p.status != lancer_core::model::Status::Stealth || engine.is_connected(id));
-        if self.online.len() != before {
+        let changed = self.online.len() != before;
+        if crate::chat_model::peer_left(self.selected.as_ref(), |id| self.engine.is_connected(id) && self.online.contains_key(id)) {
+            self.close_open_chat(); // rebuilds
+            return true;
+        }
+        if changed {
             self.rebuild();
         }
-        if !crate::chat_model::peer_left(self.selected.as_ref(), |id| self.engine.is_connected(id) && self.online.contains_key(id)) {
-            return;
-        }
+        changed
+    }
+
+    /// The open chat is gone (peer left, group chat removed): empty the page and everything that follows it.
+    pub(crate) fn close_open_chat(&mut self) {
         self.selected = None;
         self.log.replace(Vec::new());
         if let Some(ui) = self.ui.upgrade() {
-            ui.set_show_chat(false); // narrow screen: back to the list
+            if ui.get_pane() == Pane::Chat {
+                ui.set_show_chat(false); // narrow screen: back to the list (not away from the settings)
+            }
             ui.set_draft_reset(ui.get_draft_reset().wrapping_add(1)); // never send it to the next chat
         }
         self.rebuild(); // opens the first chat in the list, if there is one
@@ -140,17 +150,15 @@ impl App {
         if let Some(peer) = self.transfers.apply(&ev) {
             if let Some(id) = file_event_id(&ev) {
                 self.refresh_file(&peer, id);
-                if let Some(batch) = self.transfer_batch.get(&id).copied() {
-                    if let Some(g) = self.group_sends.get(&batch).map(|g| g.group) {
-                        self.refresh_line(&ChatId::GroupChat(g), |l| l.file == Some(batch));
-                    }
-                }
             }
         }
         match ev {
             Event::Presence(PresenceEvent::Online(p) | PresenceEvent::Updated(p)) => {
                 let looks_changed = self.known.get(&p.id).is_some_and(|o| o.shown_name() != p.shown_name() || o.avatar != p.avatar);
                 let id = p.id.clone();
+                if self.known.get(&id).is_none_or(|o| o.avatar != p.avatar) {
+                    self.avatars.forget(&id);
+                }
                 self.known.insert(id.clone(), p.clone());
                 self.online.insert(id.clone(), p);
                 self.rebuild();
@@ -169,8 +177,9 @@ impl App {
                 } else {
                     self.online.remove(&id);
                 }
-                self.close_left_chat();
-                self.rebuild();
+                if !self.close_left_chat() {
+                    self.rebuild();
+                }
             }
             Event::Message(m) => self.on_message(m),
             Event::GroupChatCreated(g) | Event::GroupChatUpdated(g) => {
@@ -181,49 +190,23 @@ impl App {
             Event::GroupChatRemoved(id) => {
                 self.groups.retain(|g| g.id != id);
                 if self.selected == Some(ChatId::GroupChat(id)) {
-                    self.selected = None;
-                    self.log.replace(Vec::new());
-                    if let Some(ui) = self.ui.upgrade() {
-                        ui.set_draft_reset(ui.get_draft_reset().wrapping_add(1));
-                    }
+                    self.close_open_chat();
+                } else {
+                    self.rebuild();
                 }
-                self.rebuild();
             }
-            Event::Delivered { .. } => {}
             Event::KeyChanged { peer } => self.key_changed(&peer),
-            Event::GroupCallStarted { group } => {
-                lancer_core::debuglog::info(format!("group call started in {group}"));
-                self.show_group_chat_bar()
-            }
-            Event::GroupCallPeerVideo { .. } => self.refresh_group_chat_video(),
-            Event::GroupCallPeerJoined { .. } | Event::GroupCallPeerLeft { .. } => self.refresh_group_chat_bar(),
-            Event::GroupCallEnded { group } => {
-                lancer_core::debuglog::info(format!("group call ended in {group}"));
-                self.hide_bar()
-            }
-            Event::GroupCallOngoing { group, count } => self.set_ongoing(group, count),
-            Event::CallIncoming { from, video, .. } => self.show_call(&from, true, video),
-            Event::CallEvent { chat, event } => self.on_call_event(chat, event),
-            Event::CallStarted { peer, .. } => {
-                lancer_core::debuglog::info(format!("call started with {peer}"));
-                self.hide_call();
-                self.show_bar(&peer);
-                if self.engine.call_video().0 {
-                    self.start_default_camera(); // we rang with video
-                }
-            }
-            Event::CallPeerVideo { .. } => self.refresh_video(),
-            Event::CallEnded { peer, reason, .. } => {
-                lancer_core::debuglog::info(format!("call ended with {peer}"));
-                // the other side hung up or the connection dropped during an active call: the same one
-                // sound as our own hang-up (which plays in `calls::hang_up`); a ring that ends is silent
-                let was_active = self.ui.upgrade().is_some_and(|ui| ui.get_call_active());
-                if was_active && matches!(reason, lancer_core::call::EndReason::RemoteHangup | lancer_core::call::EndReason::ConnectionLost) {
-                    self.play_hangup_cue();
-                }
-                self.hide_call();
-                self.hide_bar();
-            }
+            ev @ (Event::GroupCallStarted { .. }
+            | Event::GroupCallPeerVideo { .. }
+            | Event::GroupCallPeerJoined { .. }
+            | Event::GroupCallPeerLeft { .. }
+            | Event::GroupCallEnded { .. }
+            | Event::GroupCallOngoing { .. }
+            | Event::CallIncoming { .. }
+            | Event::CallEvent { .. }
+            | Event::CallStarted { .. }
+            | Event::CallPeerVideo { .. }
+            | Event::CallEnded { .. }) => self.on_call_signal(ev),
             Event::Nudge { chat, from } => self.on_nudge_received(chat, &from),
             Event::MessageStatus { chat, id, state } => self.set_status(chat, id, state),
             Event::GroupChatMemberJoined { group, member } => self.group_chat_member_note(group, &member, true),
@@ -232,7 +215,7 @@ impl App {
             Event::FileGroup { from, id, group } => self.file_group_hint(&from, id, group),
             Event::FileOffered { from, id, .. } => self.file_offer_received(from, id),
             Event::Typing { chat, peers } => self.on_typing_event(chat, peers),
-            Event::FileProgress { .. } | Event::FileCompleted { .. } | Event::FileRejected { .. } | Event::FileFailed { .. } | Event::KeyframeRequested { .. } | Event::FilePreview { .. } | Event::FileQueued { .. } => {} // the card is redrawn above (`file_event_id`) or needs nothing
+            Event::FileProgress { .. } | Event::FileCompleted { .. } | Event::FileRejected { .. } | Event::FileFailed { .. } | Event::KeyframeRequested { .. } | Event::FilePreview { .. } | Event::FileQueued { .. } | Event::FileOfferAcked { .. } => {} // the card is redrawn above (`file_event_id`) or needs nothing
         }
     }
 }
@@ -242,6 +225,7 @@ fn file_event_id(ev: &Event) -> Option<uuid::Uuid> {
         Event::FileOffered { id, .. }
         | Event::FilePreview { id, .. }
         | Event::FileQueued { id, .. }
+        | Event::FileOfferAcked { id, .. }
         | Event::FileProgress { id, .. }
         | Event::FileCompleted { id, .. }
         | Event::FileRejected { id, .. }

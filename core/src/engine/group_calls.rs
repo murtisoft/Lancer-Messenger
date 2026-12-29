@@ -5,18 +5,25 @@
 //! `VoiceKeys::derive(secret, is_initiator)`. Without audio handles (`Engine::set_audio`) a group
 //! call only signals.
 
+mod video;
+mod voice;
+
 use tokio::net::UdpSocket;
 
 use super::*;
 use crate::{
     audio::{
-        crypto::{new_secret, VoiceKeys, SECRET_LEN},
+        crypto::SECRET_LEN,
         group_voice::GroupVoice,
     },
     call::CallState,
     call_event::CallEvent,
     group_call::GroupCallAction,
-    video::{group::GroupVideo, session::VideoKeys, slot::FrameSlot},
+    video::{group::GroupVideo, slot::FrameSlot},
+};
+use self::{
+    video::{start_video, try_link_video},
+    voice::{offer_keys, on_keys, start_voice},
 };
 
 /// Audio side of the current group call (the call itself lives in `GroupCallMachine`).
@@ -61,10 +68,10 @@ impl std::fmt::Debug for GroupRt {
 }
 
 impl GroupRt {
-    /// Back to idle after our call ends. The board of the OTHER group chats' calls stays: they go on.
+    /// Back to idle after our call ends. The board of the OTHER group chats' calls stays: they go on. So does a mic test.
     fn reset(&mut self) {
-        let board = std::mem::take(&mut self.board);
-        *self = GroupRt { board, ..GroupRt::default() };
+        let (board, testing) = (std::mem::take(&mut self.board), self.testing);
+        *self = GroupRt { board, testing, ..GroupRt::default() };
     }
 }
 
@@ -75,6 +82,9 @@ impl Engine {
         let inner = &self.inner;
         let grp = inner.groups.lock().unwrap().get(&group).context("unknown group chat")?;
         anyhow::ensure!(matches!(inner.call_machine.lock().unwrap().state(), CallState::Idle), "already in a call");
+        // the members of a full call ignore a ninth, who would sit in it alone
+        let count = inner.group_rt.lock().unwrap().board.count(group);
+        anyhow::ensure!(count < crate::group_call::MAX_PARTICIPANTS, "the call is full");
         let online: Vec<UserId> = grp.members.into_iter().filter(|m| *m != inner.my_id && inner.net.is_connected(m)).collect();
         let actions = inner
             .group_call
@@ -289,6 +299,21 @@ pub(super) fn mic_level(inner: &Inner) -> f32 {
     inner.group_rt.lock().unwrap().voice.as_ref().map_or(0.0, |v| v.level())
 }
 
+/// The member list of `group` changed: whoever is no longer in it is dropped from our call with it.
+pub(super) async fn drop_non_members(inner: &Arc<Inner>, group: &crate::group_chats::GroupChat, out: &mut Vec<Event>) {
+    let gone: Vec<UserId> = {
+        let machine = inner.group_call.lock().unwrap();
+        if machine.group() != Some(group.id) {
+            return;
+        }
+        machine.plan().map(|p| p.participants().iter().filter(|u| !group.members.contains(u)).cloned().collect()).unwrap_or_default()
+    };
+    for peer in gone {
+        let actions = inner.group_call.lock().unwrap().peer_disconnected(&peer);
+        run_actions(inner, actions, out).await;
+    }
+}
+
 /// The connection to `peer` dropped.
 pub(super) async fn peer_gone(inner: &Arc<Inner>, peer: &UserId, out: &mut Vec<Event>) {
     let actions = inner.group_call.lock().unwrap().peer_disconnected(peer);
@@ -364,144 +389,6 @@ async fn run_actions(inner: &Arc<Inner>, actions: Vec<GroupCallAction>, out: &mu
                 out.push(Event::GroupCallEnded { group });
             }
         }
-    }
-}
-
-/// Open our UDP port and start the voice (needs the audio handles; otherwise signaling only).
-async fn start_voice(inner: &Arc<Inner>) {
-    let audio = inner.call_rt.lock().unwrap().audio.clone();
-    let Some((mic, speaker)) = audio else { return };
-    let socket = match UdpSocket::bind(("0.0.0.0", 0)).await {
-        Ok(s) => s,
-        Err(e) => return crate::debuglog::warn(format!("group voice port failed: {e:#}")),
-    };
-    match GroupVoice::start(socket, mic, speaker) {
-        Ok(voice) => {
-            let mut rt = inner.group_rt.lock().unwrap();
-            voice.set_muted(rt.muted || rt.testing || rt.gated);
-            voice.set_deafened(rt.deafened);
-            voice.set_vad(rt.vad);
-            rt.voice = Some(voice);
-        }
-        Err(e) => crate::debuglog::warn(format!("group voice failed: {e:#}")),
-    }
-}
-
-/// `peer` is in the call: if we are the link's initiator, send our port and a fresh secret.
-async fn offer_keys(inner: &Arc<Inner>, group: Uuid, peer: &UserId) {
-    if inner.my_id > *peer {
-        return; // they start this link
-    }
-    let secret = new_secret();
-    let udp_port = {
-        let mut rt = inner.group_rt.lock().unwrap();
-        let port = match &rt.voice {
-            Some(v) => v.local_port(),
-            None => return,
-        };
-        rt.pending.insert(peer.clone(), secret);
-        port
-    };
-    let _ = inner.net.send(peer, Packet::GroupCallKeys { group, udp_port, secret: Some(secret) }).await;
-}
-
-/// Keys from a member of our group call: either the initiator's offer (`Some`) or the answer to ours.
-async fn on_keys(inner: &Arc<Inner>, from: &UserId, group: Uuid, udp_port: u16, secret: Option<[u8; SECRET_LEN]>) {
-    let Some(ip) = inner.net.peer_ip(from) else { return };
-    let addr = SocketAddr::new(ip, udp_port);
-    let (peer_starts, reply_port, secret) = {
-        let mut rt = inner.group_rt.lock().unwrap();
-        let (peer_starts, secret) = match secret {
-            Some(s) if *from < inner.my_id => (true, s), // only the smaller id may start a link
-            Some(_) => return,
-            None => match rt.pending.remove(from) {
-                Some(s) => (false, s),
-                None => return, // nobody asked
-            },
-        };
-        let keys = Arc::new(VoiceKeys::derive(&secret, !peer_starts));
-        let port = match &rt.voice {
-            Some(v) => {
-                if let Err(e) = v.add_link(addr, keys) {
-                    return crate::debuglog::warn(format!("group chat link failed: {e:#}"));
-                }
-                v.local_port()
-            }
-            None => return,
-        };
-        rt.addrs.insert(from.clone(), addr);
-        (peer_starts, port, secret)
-    };
-    if peer_starts {
-        let _ = inner.net.send(from, Packet::GroupCallKeys { group, udp_port: reply_port, secret: None }).await;
-    }
-    open_video(inner, group, from, secret, !peer_starts).await;
-}
-
-/// Start the group video machinery of a call that has voice (our camera feed and the keyframe watcher).
-fn start_video(inner: &Arc<Inner>, group: Uuid) {
-    let out = FrameSlot::new();
-    {
-        let mut rt = inner.group_rt.lock().unwrap();
-        if rt.voice.is_none() {
-            return;
-        }
-        rt.video = Some(GroupVideo::start(out.clone()));
-        rt.out_slot = Some(out);
-    }
-    tokio::spawn(keyframe_watch(inner.clone(), group));
-}
-
-/// While `group`'s call runs: ask the peers whose video lost a frame for a keyframe.
-async fn keyframe_watch(inner: Arc<Inner>, group: Uuid) {
-    let mut tick = tokio::time::interval(std::time::Duration::from_millis(250));
-    loop {
-        tick.tick().await;
-        if inner.group_call.lock().unwrap().group() != Some(group) {
-            return;
-        }
-        let peers = match &inner.group_rt.lock().unwrap().video {
-            Some(v) => v.take_need_keyframe(),
-            None => return,
-        };
-        for p in peers {
-            let _ = inner.net.send(&p, Packet::KeyframeRequest { call_id: group }).await;
-        }
-    }
-}
-
-/// The audio link with `peer` exists: open a video socket for them and tell them its port.
-async fn open_video(inner: &Arc<Inner>, group: Uuid, peer: &UserId, secret: [u8; SECRET_LEN], is_caller: bool) {
-    if inner.group_rt.lock().unwrap().video.is_none() {
-        return;
-    }
-    let socket = match UdpSocket::bind(("0.0.0.0", 0)).await {
-        Ok(s) => s,
-        Err(e) => return crate::debuglog::warn(format!("group chat video port failed: {e:#}")),
-    };
-    let Ok(port) = socket.local_addr().map(|a| a.port()) else { return };
-    {
-        let mut rt = inner.group_rt.lock().unwrap();
-        rt.secrets.insert(peer.clone(), (secret, is_caller));
-        rt.vsock.insert(peer.clone(), socket);
-    }
-    let _ = inner.net.send(peer, Packet::GroupCallVideoPort { group, udp_port: port }).await;
-    try_link_video(inner, peer);
-}
-
-/// Start the video link with `peer` once our socket, their port and the secret are all there.
-fn try_link_video(inner: &Inner, peer: &UserId) {
-    let Some(ip) = inner.net.peer_ip(peer) else { return };
-    let mut rt = inner.group_rt.lock().unwrap();
-    if rt.video.is_none() || !rt.vsock.contains_key(peer) || !rt.vport.contains_key(peer) {
-        return;
-    }
-    let Some(&(secret, is_caller)) = rt.secrets.get(peer) else { return };
-    let (socket, port) = (rt.vsock.remove(peer).unwrap(), rt.vport.remove(peer).unwrap());
-    let slot = rt.incoming.entry(peer.clone()).or_default().clone();
-    let keys = Arc::new(VideoKeys::derive(&secret, is_caller));
-    if let Some(v) = &rt.video {
-        v.add_link(peer.clone(), socket, SocketAddr::new(ip, port), keys, slot);
     }
 }
 

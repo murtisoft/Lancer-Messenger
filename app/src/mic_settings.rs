@@ -8,12 +8,13 @@ use lancer_core::{
     audio::{
         devices::{selection, wanted_device, DeviceWatcher},
         meter::MicTest,
+        switch::Status,
     },
     engine::Engine,
 };
 use slint::{ComponentHandle, ModelRc, SharedString, VecModel};
 
-use crate::{App, MainWindow, Pane};
+use crate::{i18n::tr, App, MainWindow, Pane};
 
 /// Level timer period (about 30 frames a second) and how many ticks make the ~2 s device look.
 const TICK: Duration = Duration::from_millis(33);
@@ -55,6 +56,7 @@ impl State {
             Err(e) => {
                 lancer_core::debuglog::warn(format!("microphone test: {e:#}"));
                 self.stop_test(ui, engine);
+                ui.set_mic_note(tr("Could not open the microphone.").into());
             }
         }
     }
@@ -81,6 +83,7 @@ pub(crate) fn wire(ui: &MainWindow, app: &Rc<RefCell<App>>, engine: &Engine) -> 
             let mut st = state.borrow_mut();
             let Some(entry) = usize::try_from(i).ok().and_then(|i| st.watcher.list().get(i).cloned()) else { return };
             st.chosen = entry;
+            ui.set_mic_note(Default::default());
             {
                 let mut a = app.borrow_mut();
                 a.devices.mic_device = st.chosen.clone();
@@ -88,7 +91,11 @@ pub(crate) fn wire(ui: &MainWindow, app: &Rc<RefCell<App>>, engine: &Engine) -> 
             }
             // a call that already has its microphone switches to it on the fly
             if let Some((mic, _)) = app.borrow_mut().audio.as_mut() {
-                let _ = mic.set_wanted(wanted_device(&st.chosen));
+                match mic.set_wanted(wanted_device(&st.chosen)) {
+                    Status::Active { fell_back: false, .. } => {}
+                    Status::Active { .. } => ui.set_mic_note(tr("Could not use this device; another one is in use.").into()),
+                    Status::Nothing => ui.set_mic_note(tr("Could not open the microphone.").into()),
+                }
             }
             if st.test.is_some() {
                 st.test = None; // close the old device first, then open the new one
@@ -102,6 +109,7 @@ pub(crate) fn wire(ui: &MainWindow, app: &Rc<RefCell<App>>, engine: &Engine) -> 
         move |on| {
             let Some(ui) = weak.upgrade() else { return };
             let mut st = state.borrow_mut();
+            ui.set_mic_note(Default::default());
             if on {
                 st.start_test(&ui, &engine);
             } else {
@@ -118,8 +126,12 @@ pub(crate) fn wire(ui: &MainWindow, app: &Rc<RefCell<App>>, engine: &Engine) -> 
         let open = ui.get_pane() == Pane::Settings;
 
         // A test only makes sense while the settings page is open and the device works.
-        if st.test.as_ref().is_some_and(|t| t.has_failed()) || (!open && st.test.is_some()) {
+        let failed = st.test.as_ref().is_some_and(|t| t.has_failed());
+        if failed || (!open && st.test.is_some()) {
             st.stop_test(&ui, &engine);
+        }
+        if failed {
+            ui.set_mic_note(tr("The microphone stopped working.").into());
         }
         if let Some(t) = st.test.as_mut() {
             ui.set_mic_level(t.level());
