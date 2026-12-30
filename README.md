@@ -1,5 +1,6 @@
 # Lancer Messenger
 ![Co-authored with Claude](https://img.shields.io/badge/Co--authored%20with-Claude-D97757?logo=anthropic&logoColor=white)
+[![Made with Slint](resources/credits/MadeWithSlint-logo-light.png)](https://slint.dev)
 <p> Work in progress LAN messenger for windows, linux, android, built in rust. </p>
 
 ## Notes
