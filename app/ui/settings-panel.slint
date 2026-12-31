@@ -289,17 +289,37 @@ export component SettingsPanel inherits Rectangle {
             }
 
             SectionTitle { text: Tr.t("Microphone", @tr("Microphone")); }
-            // Android offers the system default only, so there is nothing to choose
-            if !root.android : HorizontalLayout {
+            // Android offers the system default only: the choice is shown locked
+            HorizontalLayout {
                 height: root.row-h;
                 spacing: Theme.space-md;
                 FieldLabel { width: root.label-w; height: root.row-h; text: Tr.t("Capture device:", @tr("Capture device:")); }
-                Dropdown {
+                if !root.android : Dropdown {
                     accessible-label: Tr.t("Capture device:", @tr("Capture device:"));
                     horizontal-stretch: 1;
                     model: root.mic-devices;
                     index <=> root.mic-device;
                     selected(i) => { root.mic-device-chosen(i); }
+                }
+                if root.android : Rectangle {
+                    accessible-role: text;
+                    accessible-label: Tr.t("Capture device:", @tr("Capture device:"));
+                    accessible-value: Tr.t("Default communication device", @tr("Default communication device"));
+                    horizontal-stretch: 1;
+                    height: 44px;
+                    border-radius: Theme.radius-md;
+                    background: Theme.bg-input;
+                    opacity: 0.5;
+                    Text {
+                        x: Theme.space-md;
+                        width: parent.width - 2 * Theme.space-md;
+                        height: parent.height;
+                        vertical-alignment: center;
+                        overflow: elide;
+                        color: Theme.text-primary;
+                        font-size: Theme.font-sm;
+                        text: Tr.t("Default communication device", @tr("Default communication device"));
+                    }
                 }
             }
             if root.mic-note != "": Text {

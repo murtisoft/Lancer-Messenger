@@ -1,0 +1,168 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Image to 64×64 WebP</title>
+<style>
+:root{color-scheme:light;--bg:#f5f7f9;--card:#fff;--ink:#17202a;--dim:#5b6875;--line:#ccd4dc;--bad:#b3261e;--warn:#8a5a00;--ok:#1b6e3c}
+@media (prefers-color-scheme:dark){:root{color-scheme:dark;--bg:#14191f;--card:#1d242c;--ink:#e6ebf0;--dim:#9aa7b4;--line:#364250;--bad:#ff8a80;--warn:#f0bc58;--ok:#74d39a}}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.5 system-ui,sans-serif}
+main{max-width:46rem;margin:auto;padding:1.5rem}
+h1{font-size:1.5rem;margin:0 0 .25rem}
+p{color:var(--dim)}
+label{display:block;background:var(--card);border:2px dashed var(--line);border-radius:8px;padding:1rem;margin:.75rem 0}
+label.over{border-color:var(--ink)}
+input[type=file]{display:block;margin-top:.5rem;max-width:100%}
+textarea{display:block;width:100%;min-height:6rem;margin-top:.5rem;padding:.5rem;border:1px solid var(--line);border-radius:6px;background:var(--bg);color:var(--ink);font:13px/1.4 ui-monospace,monospace;resize:vertical;box-sizing:border-box}
+#summary{font-weight:600;color:var(--ink)}
+.ok{color:var(--ok)}
+.error{color:var(--bad)}
+.preview{margin:1rem 0;display:flex;gap:1.5rem;flex-wrap:wrap;align-items:flex-start}
+.preview figure{margin:0;text-align:center}
+.preview img{display:block;width:64px;height:64px;image-rendering:pixelated;border:1px solid var(--line);background:repeating-conic-gradient(#808080 0% 25%,transparent 0% 50%) 50%/8px 8px}
+.preview figcaption{font-size:.85rem;color:var(--dim);margin-top:.35rem}
+code.block{display:block;white-space:pre-wrap;word-break:break-all;background:var(--card);border:1px solid var(--line);border-radius:6px;padding:.75rem;font:12px/1.4 ui-monospace,monospace;color:var(--dim);max-height:12rem;overflow:auto}
+button{margin-top:.5rem;padding:.4rem .8rem;border:1px solid var(--line);border-radius:6px;background:var(--card);color:var(--ink);cursor:pointer;font:inherit}
+button:hover{border-color:var(--ink)}
+</style>
+</head>
+<body>
+<main>
+<h1>Image to 64×64 WebP</h1>
+<p>Drop or choose a common image. It is resized to 64×64 WebP at 50% quality with transparency preserved. EXIF and other metadata are discarded. Everything stays on your computer.</p>
+
+<label>1. Source image
+<input type="file" id="src" accept="image/*">
+</label>
+
+<p id="summary" role="status">Choose or drop an image.</p>
+
+<div class="preview" id="preview" hidden>
+  <figure>
+    <img id="outImg" alt="Result">
+    <figcaption>64×64 WebP</figcaption>
+  </figure>
+</div>
+
+<label>2. Base64 result
+<textarea id="b64out" readonly placeholder="Processed base64 appears here"></textarea>
+<button type="button" id="copy">Copy base64</button>
+</label>
+
+<label>3. Paste base64 to preview
+<textarea id="b64in" placeholder="Paste a data URL or raw base64 here"></textarea>
+</label>
+<div class="preview" id="pastePreview" hidden>
+  <figure>
+    <img id="pasteImg" alt="Pasted preview">
+    <figcaption>Pasted image</figcaption>
+  </figure>
+</div>
+</main>
+<script>
+"use strict";
+
+const summary = document.getElementById("summary");
+const preview = document.getElementById("preview");
+const outImg = document.getElementById("outImg");
+const b64out = document.getElementById("b64out");
+const b64in = document.getElementById("b64in");
+const pastePreview = document.getElementById("pastePreview");
+const pasteImg = document.getElementById("pasteImg");
+const srcInput = document.getElementById("src");
+const box = srcInput.parentElement;
+
+function setStatus(text, ok) {
+  summary.textContent = text;
+  summary.className = ok ? "ok" : (text.includes("fail") || text.includes("error") ? "error" : "");
+}
+
+function blobToDataURL(blob) {
+  return new Promise((resolve, reject) => {
+    const r = new FileReader();
+    r.onload = () => resolve(r.result);
+    r.onerror = reject;
+    r.readAsDataURL(blob);
+  });
+}
+
+async function processFile(file) {
+  if (!file || !file.type.startsWith("image/")) {
+    setStatus("Please choose a valid image file.");
+    return;
+  }
+  setStatus("Processing…");
+  try {
+    const bitmap = await createImageBitmap(file);
+    const canvas = document.createElement("canvas");
+    canvas.width = 64;
+    canvas.height = 64;
+    const ctx = canvas.getContext("2d");
+    // Fit the image inside the 64×64 canvas without changing its aspect ratio.
+    // Any unused area remains transparent (letterboxing / pillarboxing).
+    const scale = Math.min(64 / bitmap.width, 64 / bitmap.height);
+    const drawWidth = bitmap.width * scale;
+    const drawHeight = bitmap.height * scale;
+    const x = (64 - drawWidth) / 2;
+    const y = (64 - drawHeight) / 2;
+
+    ctx.clearRect(0, 0, 64, 64);
+    ctx.drawImage(bitmap, x, y, drawWidth, drawHeight);
+    bitmap.close();
+
+    const blob = await new Promise((resolve, reject) => {
+      canvas.toBlob(b => b ? resolve(b) : reject(new Error("WebP export failed")), "image/webp", 0.5);
+    });
+
+    const dataURL = await blobToDataURL(blob);
+    outImg.src = dataURL;
+    b64out.value = dataURL;
+    preview.hidden = false;
+    setStatus("Done. Metadata stripped. Size: " + Math.round(blob.size / 1024 * 10) / 10 + " KB", true);
+  } catch (e) {
+    setStatus("Failed: " + (e.message || "unknown error"));
+    preview.hidden = true;
+    b64out.value = "";
+  }
+}
+
+srcInput.onclick = () => { srcInput.value = ""; };
+srcInput.onchange = () => processFile(srcInput.files[0]);
+
+box.ondragover = e => { e.preventDefault(); box.classList.add("over"); };
+box.ondragleave = () => box.classList.remove("over");
+box.ondrop = e => {
+  e.preventDefault();
+  box.classList.remove("over");
+  processFile(e.dataTransfer.files[0]);
+};
+
+document.getElementById("copy").onclick = () => {
+  if (!b64out.value) return;
+  navigator.clipboard.writeText(b64out.value).then(
+    () => setStatus("Copied to clipboard.", true),
+    () => setStatus("Copy failed.")
+  );
+};
+
+b64in.oninput = () => {
+  let v = b64in.value.trim();
+  if (!v) {
+    pastePreview.hidden = true;
+    pasteImg.removeAttribute("src");
+    return;
+  }
+  if (!v.startsWith("data:")) {
+    v = "data:image/webp;base64," + v.replace(/^data:[^;]+;base64,/, "");
+  }
+  pasteImg.onload = () => { pastePreview.hidden = false; };
+  pasteImg.onerror = () => {
+    pastePreview.hidden = true;
+    setStatus("Invalid base64 or unsupported image.");
+  };
+  pasteImg.src = v;
+};
+</script>
+</body>
+</html>

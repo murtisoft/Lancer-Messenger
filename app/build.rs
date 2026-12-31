@@ -8,27 +8,8 @@ fn main() {
     }
     slint_build::compile_with_config("ui/main.slint", config).expect("failed to compile Slint UI");
     sounds();
-    static_stdcxx();
+    credits();
     windows_resource();
-}
-
-/// Windows GNU: `openh264-sys2` asks for a dynamic `-lstdc++`, which links `libstdc++-6.dll`.
-/// A folder that holds only `libstdc++.a` makes the linker pick the static library instead.
-fn static_stdcxx() {
-    if env::var("CARGO_CFG_TARGET_OS").as_deref() != Ok("windows") || env::var("CARGO_CFG_TARGET_ENV").as_deref() != Ok("gnu") {
-        return;
-    }
-    let Ok(out) = Command::new("gcc").arg("-print-file-name=libstdc++.a").output() else { return };
-    let found = PathBuf::from(String::from_utf8_lossy(&out.stdout).trim());
-    if !found.is_absolute() || !found.exists() {
-        return;
-    }
-    let dir = PathBuf::from(env::var("OUT_DIR").unwrap_or_default()).join("static-stdcxx");
-    if fs::create_dir_all(&dir).is_err() || fs::copy(&found, dir.join("libstdc++.a")).is_err() {
-        return;
-    }
-    println!("cargo:rustc-link-search=native={}", dir.display());
-    println!("cargo:rerun-if-changed=build.rs");
 }
 
 /// Windows GNU: icon and version info for `lancer.exe`. Writes a small `.rc` (icon `resources/icons/app.ico`,
@@ -127,4 +108,22 @@ fn sounds() {
     if let Err(e) = fs::write(out_dir.join("sounds.rs"), format!("const BUNDLED: &[(&str, &[u8])] = &[{entries}];\n")) {
         println!("cargo:warning=cannot write sounds.rs: {e}");
     }
+}
+
+/// Writes `credits_files.rs`: the text of every license file in `resources/credits/` (`*.txt`, `LicenseRef-*`).
+fn credits() {
+    let dir = PathBuf::from(env::var("CARGO_MANIFEST_DIR").unwrap_or_default()).join("../resources/credits");
+    println!("cargo:rerun-if-changed={}", dir.display());
+    let mut files: Vec<PathBuf> = fs::read_dir(&dir)
+        .expect("resources/credits is missing")
+        .filter_map(|e| Some(e.ok()?.path()))
+        .filter(|p| {
+            let name = p.file_name().and_then(|n| n.to_str()).unwrap_or_default();
+            name.ends_with(".txt") || name.starts_with("LicenseRef-")
+        })
+        .collect();
+    files.sort();
+    let items: String = files.iter().map(|p| format!("    include_str!({:?}),\n", p.display().to_string())).collect();
+    let out = PathBuf::from(env::var("OUT_DIR").unwrap_or_default()).join("credits_files.rs");
+    fs::write(out, format!("const FILES: &[&str] = &[\n{items}];\n")).expect("cannot write credits_files.rs");
 }

@@ -1,0 +1,220 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Lancer translation checker</title>
+<style>
+:root{color-scheme:light;--bg:#f5f7f9;--card:#fff;--ink:#17202a;--dim:#5b6875;--line:#ccd4dc;--bad:#b3261e;--warn:#8a5a00;--ok:#1b6e3c}
+@media (prefers-color-scheme:dark){:root{color-scheme:dark;--bg:#14191f;--card:#1d242c;--ink:#e6ebf0;--dim:#9aa7b4;--line:#364250;--bad:#ff8a80;--warn:#f0bc58;--ok:#74d39a}}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.5 system-ui,sans-serif}
+main{max-width:46rem;margin:auto;padding:1.5rem}
+h1{font-size:1.5rem;margin:0 0 .25rem}
+p{color:var(--dim)}
+label{display:block;background:var(--card);border:2px dashed var(--line);border-radius:8px;padding:1rem;margin:.75rem 0}
+label.over{border-color:var(--ink)}
+input{display:block;margin-top:.5rem;max-width:100%}
+button{font:inherit;padding:.4rem .9rem;border:1px solid var(--line);border-radius:6px;background:var(--card);color:var(--ink);cursor:pointer}
+#summary{font-weight:600;color:var(--ink)}
+li{margin:.75rem 0;overflow-wrap:anywhere}
+.error b{color:var(--bad)} .warning b{color:var(--warn)} .ok,.fixed b{color:var(--ok)}
+code{display:block;white-space:pre-wrap;color:var(--dim)}
+</style>
+</head>
+<body>
+<main>
+<h1>Lancer translation checker</h1>
+<p>Compares your translation with the English file. Everything stays on your computer. Fix the file in a text editor, then choose it again.</p>
+<label>1. English file (en.po)<input type="file" id="en" accept=".po"></label>
+<label>2. Your translation<input type="file" id="tr" accept=".po"></label>
+<p id="summary" role="status">Choose or drop both files.</p>
+<div id="update" hidden>
+<button id="download">Download updated file</button>
+<p>Follows the current en.po: keeps your translations, removes entries that no longer exist and adds new ones empty. The listed fixes are included.</p>
+</div>
+<ul id="list"></ul>
+</main>
+<script>
+"use strict";
+const files = {};
+
+// repairs only what has a single possible meaning; everything else is reported
+function repair(s, line, fixes) {
+  if (s.startsWith("```")) {
+    fixes.push(["fixed", line, "Removed a Markdown code fence", s]);
+    return "";
+  }
+  const m = s.match(/^((?:msg[a-z_]+(?:\[\d+\])?\s*)?)(["“”„])(.*)(["“”])$/);
+  if (!m) return s;
+  const [, key, open, body, close] = m;
+  if (open !== '"' || close !== '"') fixes.push(["fixed", line, "Replaced curly quotes around the text", s]);
+  const escaped = body.replace(/\\.|"/g, t => t === '"' ? '\\"' : t);
+  if (escaped !== body) fixes.push(["fixed", line, "Added \\ before quotes inside the text", s]);
+  return key + '"' + escaped + '"';
+}
+
+function parse(text) {
+  const entries = [], problems = [], fixes = [];
+  let entry = null, field = null, comments = [];
+  const flush = () => {
+    if (entry) {
+      if (entry.msgid === undefined || !Object.keys(entry.str).length)
+        problems.push(["error", entry.line, "Entry needs both msgid and msgstr"]);
+      else entries.push(entry);
+    }
+    entry = null; field = null;
+  };
+  text.replace(/^\uFEFF/, "").split(/\r?\n/).forEach((raw, i) => {
+    const line = i + 1, before = raw.trim();
+    const s = before.startsWith("#") ? before : repair(before, line, fixes);
+    if (before.startsWith("```")) return;
+    if (!s) { flush(); comments = []; return; }
+    if (s.startsWith("#")) {
+      if (entry && Object.keys(entry.str).length) flush();
+      comments.push(s);
+      return;
+    }
+    const m = s.match(/^(msgctxt|msgid_plural|msgid|msgstr(?:\[\d+\])?)?\s*"((?:[^"\\]|\\.)*)"$/);
+    if (!m) { field = null; return problems.push(["error", line, "Broken line (check quotes and backslashes)", s]); }
+    const key = m[1];
+    const value = m[2].replace(/\\(.)/g, (_, c) => ({n: "\n", t: "\t", r: "\r"}[c] ?? c));
+    if (key) {
+      const isStr = key.startsWith("msgstr");
+      if (entry && (key === "msgctxt" || key === "msgid") && Object.keys(entry.str).length) flush();
+      if (!entry) { entry = {line, str: {}, comments}; comments = []; }
+      field = key;
+      if (isStr) entry.str[key] = value; else entry[key] = value;
+    } else if (!field) {
+      problems.push(["error", line, "Text without msgid or msgstr before it", s]);
+    } else if (field.startsWith("msgstr")) entry.str[field] += value;
+    else entry[field] += value;
+  });
+  flush();
+  return {entries, problems, fixes};
+}
+
+// "{}" takes the next argument, "{1}" names one; order may change, the set may not
+function slots(s) {
+  let next = 0;
+  return (s.match(/\{\d*\}/g) || []).map(p => p === "{}" ? next++ : Number(p.slice(1, -1))).sort().join();
+}
+
+const keyOf = e => (e.msgctxt ?? "") + "\u0004" + e.msgid;
+const edges = s => s.match(/^\s*/)[0] + "|" + s.match(/\s*$/)[0];
+
+function check(en, tr) {
+  const out = [...tr.problems];
+  const source = new Map(en.entries.filter(e => e.msgid).map(e => [keyOf(e), e]));
+  const seen = new Set();
+  const header = tr.entries.find(e => e.msgid === "");
+  if (!header || !/charset=UTF-8/i.test(header.str.msgstr ?? ""))
+    out.push(["error", 1, "Header is missing or does not say charset=UTF-8"]);
+  for (const e of tr.entries) {
+    if (e.msgid === "") continue;
+    const k = keyOf(e);
+    if (seen.has(k)) out.push(["error", e.line, "Same msgid appears twice", e.msgid]);
+    else if (!source.has(k)) out.push(["error", e.line, "msgid is not in the English file (changed or translated?)", e.msgid]);
+    seen.add(k);
+    for (const [name, value] of Object.entries(e.str)) {
+      const english = name === "msgstr" || name === "msgstr[0]" ? e.msgid : e.msgid_plural ?? e.msgid;
+      const pair = english + "\n→ " + value;
+      if (!value) out.push(["warning", e.line, "Not translated", e.msgid]);
+      else if (slots(english) !== slots(value)) out.push(["error", e.line, "Placeholders like {} do not match", pair]);
+      else if (edges(english) !== edges(value)) out.push(["warning", e.line, "Spaces or line breaks at the start or end differ", pair]);
+    }
+  }
+  for (const [k, e] of source)
+    if (!seen.has(k)) out.push(["error", null, "Missing from your file (line " + e.line + " in English)", e.msgid]);
+  return out;
+}
+
+const escapeLine = s => '"' + s.replace(/[\\"\n\t\r]/g, c => ({"\n": "\\n", "\t": "\\t", "\r": "\\r"}[c] ?? "\\" + c)) + '"';
+// one quoted string per line break, as gettext writes the header
+function quote(s) {
+  const parts = s.split(/(?<=\n)/);
+  return parts.length > 1 ? ['""', ...parts.map(escapeLine)].join("\n") : escapeLine(s);
+}
+
+// the English file's entries and order, filled with what the translation already has
+function merge(en, tr) {
+  const old = new Map();
+  for (const e of tr.entries) {
+    const k = keyOf(e);
+    if (!old.has(k) || Object.values(e.str).some(v => v)) old.set(k, e);
+  }
+  const header = tr.entries.find(e => e.msgid === "") ?? en.entries.find(e => e.msgid === "");
+  const blocks = [header, ...en.entries.filter(e => e.msgid)].map(e => {
+    const mine = e === header ? header : old.get(keyOf(e));
+    // references come from English, flags such as "fuzzy" from the translation
+    const lines = e === header ? [...e.comments]
+      : [...e.comments.filter(c => !c.startsWith("#,")), ...(mine?.comments.filter(c => c.startsWith("#,")) ?? [])];
+    if (e.msgctxt !== undefined) lines.push("msgctxt " + quote(e.msgctxt));
+    lines.push("msgid " + quote(e.msgid));
+    if (e.msgid_plural !== undefined) lines.push("msgid_plural " + quote(e.msgid_plural));
+    const str = mine?.str ?? (e.msgid_plural === undefined ? {msgstr: ""} : {"msgstr[0]": "", "msgstr[1]": ""});
+    for (const [name, value] of Object.entries(str)) lines.push(name + " " + quote(value));
+    return lines.join("\n");
+  });
+  return blocks.join("\n\n") + "\n";
+}
+
+document.getElementById("download").onclick = () => {
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(new Blob([merge(parse(files.en.text), parse(files.tr.text))], {type: "text/plain;charset=utf-8"}));
+  a.download = files.tr.name;
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+};
+
+function show() {
+  const summary = document.getElementById("summary"), list = document.getElementById("list");
+  list.textContent = "";
+  summary.className = "";
+  const update = document.getElementById("update");
+  update.hidden = true;
+  if (!files.en || !files.tr) return summary.textContent = "Choose or drop both files.";
+  const broken = [files.en, files.tr].find(f => f.bad);
+  if (broken) return summary.textContent = broken.name + " is not valid UTF-8. Save it as UTF-8 and choose it again.";
+  const en = parse(files.en.text);
+  if (en.problems.length || !en.entries.some(e => e.msgid))
+    return summary.textContent = "The English file is broken or empty. Download a fresh en.po.";
+  const tr = parse(files.tr.text);
+  update.hidden = tr.problems.length > 0;   // broken lines would lose translations
+  const found = [...check(en, tr), ...tr.fixes].sort((a, b) => (a[1] ?? 1e9) - (b[1] ?? 1e9));
+  const count = level => found.filter(f => f[0] === level).length;
+  summary.textContent = found.length ? `Errors: ${count("error")}, warnings: ${count("warning")}, fixed: ${count("fixed")}` : "No problems found.";
+  if (!found.length) summary.className = "ok";
+  for (const [level, line, message, detail] of found) {
+    const li = document.createElement("li"), b = document.createElement("b");
+    li.className = level;
+    b.textContent = (line ? "Line " + line + ": " : "") + message;
+    li.append(b);
+    if (detail) {
+      const code = document.createElement("code");
+      code.textContent = detail;
+      li.append(code);
+    }
+    list.append(li);
+  }
+}
+
+async function load(id, file) {
+  if (!file) return;
+  const bytes = await file.arrayBuffer();
+  try { files[id] = {name: file.name, text: new TextDecoder("utf-8", {fatal: true}).decode(bytes)}; }
+  catch { files[id] = {name: file.name, bad: true}; }
+  show();
+}
+
+for (const id of ["en", "tr"]) {
+  const input = document.getElementById(id), box = input.parentElement;
+  // clearing the value lets the same file be chosen again after an edit
+  input.onclick = () => input.value = "";
+  input.onchange = () => load(id, input.files[0]);
+  box.ondragover = e => { e.preventDefault(); box.classList.add("over"); };
+  box.ondragleave = () => box.classList.remove("over");
+  box.ondrop = e => { e.preventDefault(); box.classList.remove("over"); load(id, e.dataTransfer.files[0]); };
+}
+</script>
+</body>
+</html>

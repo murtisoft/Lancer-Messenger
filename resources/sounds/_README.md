@@ -16,5 +16,3 @@ Put the sounds here as wav, mp3, ogg or flac (checked in that order). Missing fi
 A call start plays one sound: `cam_on` (video call), else `mic_on` (voice call), else `speaker_on`, else nothing.
 
 Silent events: peer online, call ended, file failed. Busy status mutes everything.
-
-Lookup order: `$LANCER_SOUNDS`, `<folder of the executable>/assets/sounds`, then this folder.

@@ -113,7 +113,7 @@ fn status_of_answered(status: &str) -> bool {
     status == "Sent" || status.starts_with("Declined")
 }
 
-/// The preview of the file at `path` (a picture, or an H.264 video), made off the async threads.
+/// The preview of the file at `path` (a picture, or a VP8/VP9 video), made off the async threads.
 pub(super) async fn make_preview(path: &Path) -> Option<Vec<u8>> {
     use crate::preview::{image_preview, media_kind, video_preview, MediaKind};
     let path = path.to_path_buf();

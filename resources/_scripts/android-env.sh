@@ -1,13 +1,20 @@
 #!/usr/bin/env bash
-# Sourced by build.sh and build-native.sh: finds the Android SDK, NDK and JDK so nothing has to be on PATH.
+#================================================================================================
+# Sourced by android-build.sh and android-build-native.sh: finds the Android SDK, NDK and JDK so nothing has to be on PATH.
 # To override anything, create android/local.env (not committed) with lines such as:
 #   ANDROID_HOME=/c/Users/me/AppData/Local/Android/Sdk
 #   ANDROID_NDK_HOME=$ANDROID_HOME/ndk/27.0.12077973
 #   JAVA_HOME="/c/Program Files/Android/Android Studio/jbr"
+#================================================================================================
+#   ANDROID_HOME=/c/Users/me/AppData/Local/Android/Sdk
+#   ANDROID_NDK_HOME=$ANDROID_HOME/ndk/27.0.12077973
+#   JAVA_HOME="/c/Program Files/Android/Android Studio/jbr"
+#================================================================================================
+
 _env_here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-_env_native="$(cd "$_env_here/.." && pwd)/target/android/native"
+_env_native="$(cd "$_env_here/../.." && pwd)/target/android/native"
 # shellcheck disable=SC1091
-[ -f "$_env_here/local.env" ] && . "$_env_here/local.env"
+[ -f "$_env_here/../../android/local.env" ] && . "$_env_here/../../android/local.env"
 
 _win() { [ -n "${1:-}" ] && command -v cygpath >/dev/null 2>&1 && cygpath -u "$1" 2>/dev/null; }
 
@@ -47,10 +54,10 @@ fi
 [ -n "${ANDROID_NDK_HOME:-}" ] && export ANDROID_NDK_HOME
 
 # Gradle finds the SDK through local.properties (Windows form of the path)
-if [ -n "${ANDROID_HOME:-}" ] && [ ! -f "$_env_here/local.properties" ]; then
+if [ -n "${ANDROID_HOME:-}" ] && [ ! -f "$_env_here/../../android/local.properties" ]; then
   _sdk="$ANDROID_HOME"
   command -v cygpath >/dev/null 2>&1 && _sdk="$(cygpath -m "$ANDROID_HOME")"
-  echo "sdk.dir=$_sdk" > "$_env_here/local.properties"
+  echo "sdk.dir=$_sdk" > "$_env_here/../../android/local.properties"
 fi
 
 # Gradle: the Android Gradle plugin used here (8.5.2) needs Gradle 8.7 to 8.x, so a newer one from pacman will not do.
@@ -60,12 +67,18 @@ if ! command -v gradle >/dev/null 2>&1; then
   _g="$(ls -d "$_dists"/gradle-8.*-bin/*/gradle-8.* 2>/dev/null | sort -V | tail -n 1)" || true
   if [ -z "$_g" ]; then
     _g="$_env_native/gradle/gradle-8.9"
-    if [ ! -d "$_g" ] && command -v curl >/dev/null 2>&1; then
-      echo "env.sh: downloading Gradle 8.9 (once)"
-      mkdir -p "$_env_native/gradle"
-      curl -fsSL -o "$_env_native/gradle/gradle.zip" https://services.gradle.org/distributions/gradle-8.9-bin.zip &&
-        (cd "$_env_native/gradle" && { unzip -q gradle.zip 2>/dev/null || tar -xf gradle.zip; })
-      rm -f "$_env_native/gradle/gradle.zip"
+    # .verified marks a download that passed the checksum and was fully extracted
+    if [ ! -f "$_g/.verified" ] && command -v curl >/dev/null 2>&1; then
+      echo "android-env.sh: downloading Gradle 8.9 (once)"
+      _tmp="$_env_native/gradle/tmp"
+      rm -rf "$_tmp" "$_g"
+      mkdir -p "$_tmp"
+      curl -fsSL -o "$_tmp/gradle.zip" https://services.gradle.org/distributions/gradle-8.9-bin.zip &&
+        echo "d725d707bfabd4dfdc958c624003b3c80accc03f7037b5122c4b1d0ef15cecab *$_tmp/gradle.zip" | sha256sum -c --quiet - &&
+        (cd "$_tmp" && { unzip -q gradle.zip 2>/dev/null || tar -xf gradle.zip; }) &&
+        touch "$_tmp/gradle-8.9/.verified" &&
+        mv "$_tmp/gradle-8.9" "$_g"
+      rm -rf "$_tmp"
     fi
   fi
   [ -d "$_g/bin" ] && PATH="$_g/bin:$PATH"

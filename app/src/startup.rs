@@ -73,6 +73,7 @@ pub(crate) fn start() -> Result<(), Box<dyn std::error::Error>> {
     platform::acquire_multicast_lock(); // Android: otherwise discovery broadcasts are dropped
     let keep_running = saved.keep_running;
     assets::install(&ui);
+    credits::fill(&ui, &dir);
     emoji::picker::wire(&ui);
     let _emoji_timer = emoji::bridge::wire(&ui); // keep alive until the window closes
     let list = Rc::new(VecModel::default());

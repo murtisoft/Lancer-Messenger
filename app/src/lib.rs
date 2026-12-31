@@ -30,6 +30,7 @@ mod call_cues;
 mod cam_settings;
 mod chat_model;
 mod chat_text;
+mod credits;
 mod emoji;
 mod group_send;
 mod i18n;

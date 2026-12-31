@@ -1,3 +1,6 @@
+=== BSD 3-Clause
+libwebp
+
 Copyright (c) 2010, Google Inc. All rights reserved.
 
 Redistribution and use in source and binary forms, with or without

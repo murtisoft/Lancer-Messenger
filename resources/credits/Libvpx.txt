@@ -1,3 +1,6 @@
+=== BSD 3-Clause
+libvpx
+
 Copyright (c) 2010, The WebM Project authors. All rights reserved.
 
 Redistribution and use in source and binary forms, with or without

@@ -111,6 +111,8 @@ pub(crate) fn wire(ui: &MainWindow, app: &Rc<RefCell<App>>, engine: &Engine) -> 
             let mut st = state.borrow_mut();
             ui.set_mic_note(Default::default());
             if on {
+                // Android asks on first use; if this attempt fails, Test works once it is granted.
+                crate::platform::request_permission(crate::platform::Permission::Microphone);
                 st.start_test(&ui, &engine);
             } else {
                 st.stop_test(&ui, &engine);

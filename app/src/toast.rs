@@ -1,4 +1,4 @@
-//! Desktop toast notifications (not built for Android, which uses system notifications).
+//! Desktop toasts and Android system notifications: when to show them and what they say.
 //! Shown only while the window is hidden and never when we are Busy.
 
 use lancer_core::{
@@ -33,11 +33,6 @@ pub fn parse_target(key: &str) -> Option<ChatId> {
         ("g", id) => uuid::Uuid::parse_str(id).ok().map(ChatId::GroupChat),
         _ => None,
     }
-}
-
-/// Android: notify unless Busy, and not for the chat that is open while the window is visible.
-pub fn should_notify(status: Status, window_visible: bool, open: Option<&ChatId>, chat: &ChatId) -> bool {
-    status != Status::Busy && !(window_visible && open == Some(chat))
 }
 
 /// Shorten to `max` characters (not bytes), adding an ellipsis when cut.

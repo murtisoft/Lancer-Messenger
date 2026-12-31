@@ -89,6 +89,7 @@ fn apply_language(ui: &MainWindow, code: &str) {
         &tr("Running in background"),
         &tr("Lancer is running"),
     );
+    platform::set_close_label(&tr("Close"));
     let global = ui.global::<Tr>();
     global.set_revision(global.get_revision().wrapping_add(1));
 }

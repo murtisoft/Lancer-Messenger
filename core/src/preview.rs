@@ -3,9 +3,8 @@
 //! lossy WebP at `QUALITY`. The WebP bytes travel as they are in the file request (the wire protocol
 //! is binary).
 //!
-//! Only formats this build can decode get a preview: pictures (PNG, JPEG, WebP, BMP, GIF; a GIF shows its first frame) and videos (the first picture, no ffmpeg): H.264
-//! in MP4/MOV or MKV/WebM (openh264) and VP8/VP9 in MKV/WebM (libvpx). Any other file gets
-//! none.
+//! Only formats this build can decode get a preview: pictures (PNG, JPEG, WebP, BMP, GIF; a GIF shows its first frame) and videos (the first picture, no ffmpeg): VP8/VP9
+//! in MKV/WebM (libvpx). Any other file gets none.
 
 use std::{io::Cursor, path::Path};
 
@@ -77,71 +76,25 @@ fn encode_small(img: &DynamicImage) -> Option<Vec<u8>> {
     (webp.len() <= MAX_BYTES).then(|| webp.to_vec())
 }
 
-/// The preview of the first picture of the video file at `path`: MKV/WebM (VP8, VP9 or H.264) or MP4/MOV
-/// (H.264), chosen by the file's extension. `None` for anything else.
+/// The preview of the first picture of the video file at `path`: VP8 or VP9 in MKV/WebM, chosen by the
+/// file's extension. `None` for anything else.
 pub fn video_preview(path: &Path) -> Option<Vec<u8>> {
     match path.extension()?.to_str()?.to_ascii_lowercase().as_str() {
         "mkv" | "webm" => mkv_preview(path),
-        _ => mp4_preview(path),
+        _ => None,
     }
 }
 
-/// The preview of the first picture of the video file at `path`: H.264 in an MP4/MOV container, read
-/// from the file without loading it whole. `None` for anything else (other codecs, other containers,
-/// damaged files).
-fn mp4_preview(path: &Path) -> Option<Vec<u8>> {
-    use mp4::{MediaType, Mp4Reader, TrackType};
-    use openh264::{decoder::Decoder, formats::YUVSource};
-
-    let file = std::fs::File::open(path).ok()?;
-    let size = file.metadata().ok()?.len();
-    let mut mp4 = Mp4Reader::read_header(std::io::BufReader::new(file), size).ok()?;
-    // the video track, and its parameter sets (SPS, PPS) in the form the decoder wants
-    let (track_id, samples, parameter_sets) = {
-        let (id, track) = mp4
-            .tracks()
-            .iter()
-            .find(|(_, t)| t.track_type().ok() == Some(TrackType::Video) && t.media_type().ok() == Some(MediaType::H264))?;
-        let mut sets = Vec::new();
-        for set in [track.sequence_parameter_set().ok()?, track.picture_parameter_set().ok()?] {
-            sets.extend_from_slice(&START_CODE);
-            sets.extend_from_slice(set);
-        }
-        (*id, track.sample_count(), sets)
-    };
-    let mut decoder = Decoder::new().ok()?;
-    decoder.decode(&parameter_sets).ok()?; // no picture yet
-    for sample_id in 1..=samples.min(MAX_SAMPLES) {
-        let sample = mp4.read_sample(track_id, sample_id).ok()??;
-        let mut annexb = Vec::with_capacity(sample.bytes.len() + 16);
-        if !avcc_to_annexb(&sample.bytes, &mut annexb) {
-            return None;
-        }
-        match decoder.decode(&annexb) {
-            Ok(Some(yuv)) => {
-                let (w, h) = yuv.dimensions();
-                let mut rgb = vec![0u8; w * h * 3];
-                yuv.write_rgb8(&mut rgb);
-                let frame = image::RgbImage::from_raw(w as u32, h as u32, rgb)?;
-                return encode_small(&DynamicImage::ImageRgb8(frame));
-            }
-            Ok(None) => continue, // the decoder wants more data first
-            Err(_) => return None,
-        }
-    }
-    None
-}
-
-/// The first picture of an MKV/WebM file: a VP8 track is decoded with the call codec, an H.264 track
-/// with openh264 (parameter sets from its `avcC` CodecPrivate). `None` for other codecs or damage.
+/// The first picture of an MKV/WebM file: a VP8 or VP9 track is decoded with the call codec.
+/// `None` for other codecs or damage.
 fn mkv_preview(path: &Path) -> Option<Vec<u8>> {
     use matroska_demuxer::{Frame, MatroskaFile, TrackType};
 
     let file = std::fs::File::open(path).ok()?;
     let mut mkv = MatroskaFile::open(std::io::BufReader::new(file)).ok()?;
-    let (track, codec, private) = {
+    let (track, codec) = {
         let t = mkv.tracks().iter().find(|t| t.track_type() == TrackType::Video)?;
-        (t.track_number().get(), t.codec_id().to_string(), t.codec_private().map(<[u8]>::to_vec))
+        (t.track_number().get(), t.codec_id().to_string())
     };
     let mut frame = Frame::default();
     let mut budget = MAX_SAMPLES * 10; // frames of every track read at most (audio is mixed in)
@@ -157,24 +110,6 @@ fn mkv_preview(path: &Path) -> Option<Vec<u8>> {
                         let img = image::RgbImage::from_raw(rgb.width(), rgb.height(), rgb.rgb().to_vec())?;
                         return encode_small(&DynamicImage::ImageRgb8(img));
                     }
-                    Ok(None) => continue,
-                    Err(_) => return None,
-                }
-            }
-            None
-        }
-        "V_MPEG4/ISO/AVC" => {
-            let sets = avcc_parameter_sets(&private?)?;
-            let mut decoder = openh264::decoder::Decoder::new().ok()?;
-            decoder.decode(&sets).ok()?; // no picture yet
-            for _ in 0..MAX_SAMPLES {
-                next_track_frame(&mut mkv, &mut frame, track, &mut budget)?;
-                let mut annexb = Vec::with_capacity(frame.data.len() + 16);
-                if !avcc_to_annexb(&frame.data, &mut annexb) {
-                    return None;
-                }
-                match decoder.decode(&annexb) {
-                    Ok(Some(yuv)) => return encode_small(&yuv_image(&yuv)?),
                     Ok(None) => continue,
                     Err(_) => return None,
                 }
@@ -203,61 +138,6 @@ fn next_track_frame<R: std::io::Read + std::io::Seek>(
         }
     }
     None
-}
-
-/// The parameter sets (SPS, PPS) of an `avcC` record behind start codes. `None` when the record is
-/// damaged or its sample length size is not 4 (what `avcc_to_annexb` reads).
-fn avcc_parameter_sets(avcc: &[u8]) -> Option<Vec<u8>> {
-    if avcc.len() < 7 || avcc[0] != 1 || avcc[4] & 3 != 3 {
-        return None;
-    }
-    let mut out = Vec::new();
-    let mut at = 5;
-    let mut counts = [(avcc[at] & 0x1f) as usize, 0];
-    at += 1;
-    for round in 0..2 {
-        if round == 1 {
-            counts[1] = *avcc.get(at)? as usize;
-            at += 1;
-        }
-        for _ in 0..counts[round] {
-            let len = u16::from_be_bytes([*avcc.get(at)?, *avcc.get(at + 1)?]) as usize;
-            at += 2;
-            out.extend_from_slice(&START_CODE);
-            out.extend_from_slice(avcc.get(at..at + len)?);
-            at += len;
-        }
-    }
-    Some(out)
-}
-
-/// An openh264 picture as an RGB image.
-fn yuv_image(yuv: &openh264::decoder::DecodedYUV<'_>) -> Option<DynamicImage> {
-    use openh264::formats::YUVSource;
-    let (w, h) = yuv.dimensions();
-    let mut rgb = vec![0u8; w * h * 3];
-    yuv.write_rgb8(&mut rgb);
-    Some(DynamicImage::ImageRgb8(image::RgbImage::from_raw(w as u32, h as u32, rgb)?))
-}
-
-const START_CODE: [u8; 4] = [0, 0, 0, 1];
-
-/// An MP4 sample holds NAL units each with a 4-byte length in front; the decoder wants each behind a
-/// start code (`00 00 00 01`). Appends the converted sample to `out`; `false` when the lengths do not
-/// add up (a damaged sample, or a different length size).
-pub fn avcc_to_annexb(sample: &[u8], out: &mut Vec<u8>) -> bool {
-    let mut at = 0;
-    while at + 4 <= sample.len() {
-        let len = u32::from_be_bytes([sample[at], sample[at + 1], sample[at + 2], sample[at + 3]]) as usize;
-        at += 4;
-        if len == 0 || at + len > sample.len() {
-            return false;
-        }
-        out.extend_from_slice(&START_CODE);
-        out.extend_from_slice(&sample[at..at + len]);
-        at += len;
-    }
-    at == sample.len()
 }
 
 /// Is `bytes` something we accept as a peer's preview: small, a WebP, decodable, at most `MAX_SIDE` in

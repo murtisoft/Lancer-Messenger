@@ -29,10 +29,7 @@ image = { version = "0.25.5", default-features = false, features = ["png", "jpeg
 # previews of pictures sent with file requests (lossy WebP needs libwebp; the image crate only writes lossless)
 webp = { version = "0.3", default-features = false }
 base64 = "0.22"
-# the first picture of a video for its preview: H.264 in MP4/MOV, without ffmpeg (openh264 builds its C++ source)
-openh264 = "0.6"
-mp4 = "0.14"
-# MKV/WebM container for the first picture of a video (VP8 via video/codec.rs, H.264 via openh264)
+# MKV/WebM container for the first picture of a video (VP8/VP9 via video/codec.rs)
 matroska-demuxer = "0.7"
 # yearly chat log archives (pure Rust deflate, no zstd/bzip2 C code)
 zip = { version = "2", default-features = false, features = ["deflate"] }

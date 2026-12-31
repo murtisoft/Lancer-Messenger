@@ -119,16 +119,10 @@ impl App {
         fallback_name(self.known.get(id), &id.0)
     }
 
-    /// Desktop toast or Android notification under the toast rules. `chat` is the chat it is about:
-    /// Android also skips the open chat while the window is visible; `None` uses the hidden-only rule.
+    /// Desktop toast or Android notification, only while the app is out of sight (and never when Busy).
     /// `target` is the chat a tap on the notification opens.
-    pub(crate) fn toast(&self, channel: NotifyChannel, chat: Option<&ChatId>, target: Option<&ChatId>, title: &str, body: &str) {
-        let visible = self.window_visible();
-        let show = match chat {
-            Some(c) if cfg!(target_os = "android") => toast::should_notify(self.me.status, visible, self.selected.as_ref(), c),
-            _ => toast::should_toast(self.me.status, visible),
-        };
-        if show {
+    pub(crate) fn toast(&self, channel: NotifyChannel, _chat: Option<&ChatId>, target: Option<&ChatId>, title: &str, body: &str) {
+        if toast::should_toast(self.me.status, self.window_visible()) {
             toast::show(channel, target, title, body);
         }
     }

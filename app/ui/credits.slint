@@ -1,36 +1,58 @@
 import { Theme } from "theme.slint";
+import { Tr } from "tr.slint";
 import { Scrollbar, SmallButton } from "controls.slint";
 
-// The credits page: a table of the libraries Lancer is built with, shown over the settings page.
-component CreditsRow inherits Rectangle {
-    in property <string> name;
-    in property <string> use;
-    in property <string> license;
-    in property <bool> head: false;
-
-    preferred-height: Theme.snap-up(cells.preferred-height);   // a wrapped text row is a fraction of a pixel high otherwise
-    cells := HorizontalLayout {
-        padding-top: Theme.space-sm;
-        padding-bottom: Theme.space-sm;
-        spacing: Theme.space-md;
-        for cell in [
-            { text: root.name, share: 3 },
-            { text: root.use, share: 4 },
-            { text: root.license, share: 3 },
-        ]: Text {
-            text: cell.text;
-            horizontal-stretch: cell.share;
-            preferred-width: cell.share * 10px;   // the columns split the width the same way in every row
-            min-width: 0px;
-            wrap: word-wrap;
-            color: root.head ? Theme.text-muted : Theme.text-primary;
-            font-size: Theme.font-sm;
-            font-weight: root.head ? 700 : 400;
-        }
-    }
-    Rectangle { y: parent.height - 1px; height: 1px; background: Theme.border; }
+export struct CreditItem {
+    title: string,
+    text: string,
+    picture: image,
 }
 
+// lists filled once at start by `credits::fill`
+export global CreditsData {
+    in property <[CreditItem]> authors;
+    in property <[CreditItem]> translators;
+    callback open-licenses();
+}
+
+component CreditHeading inherits VerticalLayout {
+    in property <string> text;
+    padding-top: Theme.space-md;
+    padding-bottom: Theme.space-sm;
+    Text { text: root.text; color: Theme.text-muted; font-size: Theme.font-sm; font-weight: 700; }
+}
+
+// one person on one line: picture, name, role
+component CreditRow inherits HorizontalLayout {
+    in property <CreditItem> item;
+    height: 40px;
+    padding-top: 4px;
+    padding-bottom: 4px;
+    spacing: Theme.space-md;
+    if root.item.picture.width > 0: Image {
+        source: root.item.picture;
+        width: 32px;
+        height: 32px;
+        image-fit: contain;
+    }
+    Text {
+        text: root.item.title;
+        vertical-alignment: center;
+        color: Theme.text-primary;
+        font-size: Theme.font-sm;
+    }
+    Text {
+        text: root.item.text;
+        horizontal-stretch: 1;
+        min-width: 0px;
+        overflow: elide;
+        vertical-alignment: center;
+        color: Theme.text-muted;
+        font-size: Theme.font-sm;
+    }
+}
+
+// The credits page: authors, translators and a way to the licenses, shown over the settings page.
 export component Credits inherits Rectangle {
     callback back();
     property <length> col-w: Theme.snap(min(self.width - 2 * Theme.space-md, 640px));
@@ -44,10 +66,10 @@ export component Credits inherits Rectangle {
             padding-left: Theme.space-md;
             padding-right: Theme.space-md;
             spacing: Theme.space-md;
-            Text { text: "Credits"; color: Theme.text-primary; font-size: Theme.font-md; font-weight: 700; vertical-alignment: center; horizontal-stretch: 1; }
+            Text { text: Tr.t("Credits", @tr("Credits")); color: Theme.text-primary; font-size: Theme.font-md; font-weight: 700; vertical-alignment: center; horizontal-stretch: 1; }
             VerticalLayout {
                 alignment: center;
-                SmallButton { label: "Back"; clicked => { root.back(); } }
+                SmallButton { label: Tr.t("Back", @tr("Back")); clicked => { root.back(); } }
             }
         }
         Rectangle { y: parent.height - 1px; height: 1px; background: Theme.border; }
@@ -58,37 +80,22 @@ export component Credits inherits Rectangle {
         y: Theme.header-height;
         width: parent.width;
         height: parent.height - Theme.header-height;
-        viewport-height: table.preferred-height + Theme.space-xl;
+        viewport-height: list.preferred-height + Theme.space-xl;
 
-        table := VerticalLayout {
+        list := VerticalLayout {
             x: Theme.snap((root.width - root.col-w) / 2);
             y: Theme.snap(flick.viewport-y) - flick.viewport-y;   // whole-pixel scroll offset
             width: root.col-w;
 
-            CreditsRow { head: true; name: "Library"; use: "Used for"; license: "License"; }
-            for r in [
-                { name: "Slint", use: "User interface", license: "GPL-3.0, royalty-free or commercial" },
-                { name: "Tokio", use: "Networking runtime", license: "MIT" },
-                { name: "Serde", use: "Saved data", license: "MIT or Apache-2.0" },
-                { name: "snow", use: "Encrypted connections", license: "Apache-2.0 or MIT" },
-                { name: "RustCrypto", use: "Encryption and hashing", license: "MIT or Apache-2.0" },
-                { name: "CPAL", use: "Audio devices", license: "Apache-2.0" },
-                { name: "rodio", use: "Notification sounds", license: "MIT or Apache-2.0" },
-                { name: "Opus, audiopus", use: "Voice codec", license: "BSD-3-Clause, ISC" },
-                { name: "libvpx", use: "Video codec", license: "BSD-3-Clause" },
-                { name: "OpenH264", use: "Video previews", license: "BSD-2-Clause" },
-                { name: "Nokhwa", use: "Camera capture", license: "Apache-2.0" },
-                { name: "XCap", use: "Screen capture", license: "Apache-2.0" },
-                { name: "image", use: "Pictures", license: "MIT or Apache-2.0" },
-                { name: "libwebp", use: "Picture previews", license: "BSD-3-Clause" },
-                { name: "COSMIC Text", use: "Color emoji", license: "MIT or Apache-2.0" },
-                { name: "fontdue", use: "Text rendering", license: "MIT, Apache-2.0 or Zlib" },
-                { name: "tray-icon, global-hotkey", use: "Tray and hotkeys", license: "MIT or Apache-2.0" },
-                { name: "Rusty File Dialogs", use: "File dialogs", license: "MIT" },
-                { name: "arboard", use: "Clipboard", license: "MIT or Apache-2.0" },
-                { name: "notify-rust", use: "Desktop notifications", license: "MIT or Apache-2.0" },
-                { name: "zip", use: "Chat log archives", license: "MIT" },
-            ]: CreditsRow { name: r.name; use: r.use; license: r.license; }
+            CreditHeading { text: Tr.t("Authors", @tr("Authors")); }
+            for c in CreditsData.authors: CreditRow { item: c; }
+            if CreditsData.translators.length > 0: CreditHeading { text: Tr.t("Translators", @tr("Translators")); }
+            for c in CreditsData.translators: CreditRow { item: c; }
+            HorizontalLayout {
+                padding-top: Theme.space-md;
+                alignment: start;
+                SmallButton { label: Tr.t("Third-party licenses", @tr("Third-party licenses")); clicked => { CreditsData.open-licenses(); } }
+            }
         }
     }
 

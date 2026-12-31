@@ -49,7 +49,9 @@ pub fn show_in_folder(_path: &std::path::Path) -> std::io::Result<()> {
 /// Android: whether the activity has the focus. Slint may still call the window visible in the background
 /// or with the screen off. `true` when unknown.
 pub fn app_in_foreground<C: slint::ComponentHandle>(_ui: &C) -> bool {
-    let focused = jni::with_env(|env, activity| Ok(env.call_method(activity, "hasWindowFocus", "()Z", &[])?.z()?));
+    let focused = jni::with_env(|env, context| {
+        Ok(jni::call_bridge(env, context, "hasFocus", "(Landroid/content/Context;)Z", &[])?.z()?)
+    });
     focused.unwrap_or_else(|e| {
         tracing::debug!("window focus: {e:#}");
         true

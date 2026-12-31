@@ -5,7 +5,7 @@ edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 
-# plain lib: no lancer.dll on desktop. Android builds `liblancer.so` with `cargo rustc --crate-type cdylib` (android/build.sh)
+# plain lib: no lancer.dll on desktop. Android builds `liblancer.so` with `cargo rustc --crate-type cdylib` (resources/_scripts/android-build.sh)
 [lib]
 crate-type = ["lib"]
 
@@ -38,8 +38,6 @@ slint-build = "1"
 
 [dev-dependencies]
 slint = { version = "1", features = ["renderer-software"] }
-# only for the one-off `to_webp` example (SVG -> WebP); no text, no embedded images
-resvg = { version = "0.45", default-features = false }
 
 [target.'cfg(not(target_os = "android"))'.dependencies]
 # window events (file drops, 12.3.1); the feature is added to the `slint` dependency above

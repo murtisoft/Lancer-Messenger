@@ -7,6 +7,7 @@ impl App {
         let Some(chat) = self.entries.get(i).and_then(chat_of) else { return };
         if self.window_visible() {
             self.unread.remove(&chat); // an automatic selection while hidden must not mark messages read
+            platform::clear_notification(&toast::target_key(&chat));
         }
         if !self.loaded.contains(&chat) && self.read_history(&chat) {
             self.loaded.insert(chat.clone()); // a failed read is tried again the next time
@@ -180,6 +181,7 @@ impl App {
         }
         if let Some(open) = self.selected.clone() {
             if self.unread.remove(&open).is_some() {
+                platform::clear_notification(&toast::target_key(&open));
                 self.rebuild();
             }
         }

@@ -19,6 +19,8 @@ import android.provider.OpenableColumns
 import android.net.wifi.WifiManager
 import android.os.Build
 import android.os.Environment
+import android.os.Handler
+import android.os.Looper
 import android.os.VibrationEffect
 import android.os.Vibrator
 import android.os.VibratorManager
@@ -34,8 +36,20 @@ import java.net.URLConnection
  * the multicast lock, the file picker and the foreground service here.
  */
 object Bridge {
+    /**
+     * The live activity, set by [LancerActivity]. The `Context` that Rust passes in is the Application
+     * (android-activity 0.6.1 and later), so anything that shows UI or reads the window needs this.
+     */
+    @Volatile var activity: Activity? = null
+
+    /** Whether the activity's window has the focus. */
+    @JvmStatic
+    @Suppress("UNUSED_PARAMETER") // Rust passes the context to every method
+    fun hasFocus(context: Context): Boolean = activity?.hasWindowFocus() ?: false
+
     private var multicastLock: WifiManager.MulticastLock? = null
     private const val PICK_REQUEST = 4101
+    private const val NOTICE_ID = 1000   // the tag tells notifications apart
     private const val MESSAGES = "messages"
     private const val CALLS = "calls"
     private const val PICK_KEEP_MS = 24L * 60 * 60 * 1000   // picked copies older than this are deleted
@@ -55,7 +69,7 @@ object Bridge {
     /** Put plain text on the system clipboard. */
     @JvmStatic
     fun copyText(context: Context, text: String) {
-        val activity = context as? Activity ?: return
+        val activity = this.activity ?: return
         activity.runOnUiThread {
             val clipboard = activity.getSystemService(Context.CLIPBOARD_SERVICE) as? android.content.ClipboardManager
             clipboard?.setPrimaryClip(android.content.ClipData.newPlainText("Lancer", text))
@@ -79,7 +93,7 @@ object Bridge {
      */
     @JvmStatic
     fun requestPermission(context: Context, permission: String) {
-        val activity = context as? Activity ?: return
+        val activity = this.activity ?: return
         if (permission == Manifest.permission.POST_NOTIFICATIONS && Build.VERSION.SDK_INT < 33) return
         if (activity.checkSelfPermission(permission) == PackageManager.PERMISSION_GRANTED) return
         activity.runOnUiThread { activity.requestPermissions(arrayOf(permission), 1) }
@@ -144,7 +158,7 @@ object Bridge {
     /** Show the system document picker; `kind` is "file" or "image". The answer comes through [takePicked]. */
     @JvmStatic
     fun pickFile(context: Context, kind: String) {
-        val activity = context as? Activity ?: return
+        val activity = this.activity ?: return
         pickKind = kind
         purgePicked(context)
         val intent = Intent(Intent.ACTION_OPEN_DOCUMENT)
@@ -207,6 +221,12 @@ object Bridge {
         context.getSystemService(NotificationManager::class.java)?.let { ensureChannels(context, it) }
     }
 
+    /** The translated "Close" of the running notification, read by [KeepAliveService]. */
+    @JvmStatic
+    fun setCloseLabel(context: Context, label: String) {
+        context.getSharedPreferences("labels", Context.MODE_PRIVATE).edit().putString("close", label).apply()
+    }
+
     /** Create the two notification channels: Messages and Calls (the keep-alive notice has its own, made by [KeepAliveService]). */
     private fun ensureChannels(context: Context, manager: NotificationManager) {
         // creating an existing channel again only updates its name
@@ -234,16 +254,22 @@ object Bridge {
             .setContentText(body)
             .setAutoCancel(true)
         if (calls) builder.setCategory(Notification.CATEGORY_CALL)
-        // saved, so that a restarted process does not replace notifications still shown
-        val prefs = context.getSharedPreferences("notifications", Context.MODE_PRIVATE)
-        val id = prefs.getInt("next", 1000)
-        prefs.edit().putInt("next", id + 1).apply()
+        // one per chat and channel: a newer one replaces the older. Without a target each stays on its own.
+        val tag = channel + ":" + target.ifEmpty { System.currentTimeMillis().toString() }
+        val id = tag.hashCode()
         val open = Intent(context, LancerActivity::class.java)
             .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
             .putExtra(TARGET, target)
-        // a request code of its own per notification, so each keeps its own target
+        // a request code of its own per tag, so each keeps its own target
         builder.setContentIntent(PendingIntent.getActivity(context, id, open, PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT))
-        manager.notify(id, builder.build())
+        manager.notify(tag, NOTICE_ID, builder.build())
+    }
+
+    /** Remove the message notification of the chat `target`, if it is showing. */
+    @JvmStatic
+    fun clearNotification(context: Context, target: String) {
+        (context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager)
+            .cancel("messages:$target", NOTICE_ID)
     }
 
     /** A short double buzz (the nudge); needs only the normal VIBRATE permission. */
@@ -269,20 +295,55 @@ object Bridge {
     @Suppress("UNUSED_PARAMETER") // Rust passes the context to every method
     fun takeOpenTarget(context: Context): String? = openTarget.also { openTarget = null }
 
-    /** Start (or update) the keep-alive foreground service; `microphone` is true while a call is running. */
+    // Keep-alive state, touched on the main thread only. The service (and so its notification) runs only
+    // while it is wanted and either the app is out of sight or a call needs the microphone.
+    private var keepWanted = false
+    private var inCall = false
+    private var visible = false
+    private val main = Handler(Looper.getMainLooper())
+
+    /** Keep running in the background; `microphone` is true while a call is running. */
     @JvmStatic
     fun startKeepAlive(context: Context, microphone: Boolean) {
-        // Android refuses to start it from the background (or the microphone type without the permission)
-        try {
-            context.startForegroundService(Intent(context, KeepAliveService::class.java).putExtra("microphone", microphone))
-        } catch (e: Exception) {
-            android.util.Log.w("Lancer", "could not start the keep-alive service", e)
+        val app = context.applicationContext
+        main.post {
+            keepWanted = true
+            inCall = microphone
+            updateKeepAlive(app)
         }
     }
 
     @JvmStatic
     fun stopKeepAlive(context: Context) {
-        context.stopService(Intent(context, KeepAliveService::class.java))
+        val app = context.applicationContext
+        main.post {
+            keepWanted = false
+            inCall = false
+            updateKeepAlive(app)
+        }
+    }
+
+    /** Called by [LancerActivity] when it comes into or goes out of sight. */
+    fun setVisible(context: Context, now: Boolean) {
+        visible = now
+        updateKeepAlive(context.applicationContext)
+    }
+
+    fun keepAliveNeeded(): Boolean = keepWanted && (inCall || !visible)
+
+    private fun updateKeepAlive(context: Context) {
+        val intent = Intent(context, KeepAliveService::class.java).putExtra("microphone", inCall)
+        if (keepAliveNeeded()) {
+            // Android may refuse a start from the background
+            try {
+                context.startForegroundService(intent)
+            } catch (e: Exception) {
+                android.util.Log.w("Lancer", "could not start the keep-alive service", e)
+            }
+        } else if (KeepAliveService.up) {
+            // stopping one that has not reached the foreground yet would crash; it then stops itself
+            context.stopService(intent)
+        }
     }
 
     /**
@@ -293,7 +354,7 @@ object Bridge {
     @JvmStatic
     @Suppress("DEPRECATION")
     fun safeInsets(context: Context): IntArray {
-        val activity = context as? Activity ?: return intArrayOf(0, 0)
+        val activity = this.activity ?: return intArrayOf(0, 0)
         val decor = activity.window.decorView
         val insets = decor.rootWindowInsets ?: return intArrayOf(0, 0)
         var top = insets.systemWindowInsetTop

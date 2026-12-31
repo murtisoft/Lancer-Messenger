@@ -23,6 +23,27 @@ pub enum NotifyChannel {
     Calls,
 }
 
+/// Android: remove the message notification of the chat with this `toast::target_key`. A no-op on desktop,
+/// whose toasts leave by themselves.
+pub fn clear_notification(target: &str) {
+    #[cfg(target_os = "android")]
+    if let Err(e) = android::jni::call_with_string("clearNotification", target) {
+        tracing::debug!("clearing a notification: {e:#}");
+    }
+    #[cfg(not(target_os = "android"))]
+    let _ = target;
+}
+
+/// Android: the translated text of the running notification's "Close" button. A no-op on desktop.
+pub fn set_close_label(label: &str) {
+    #[cfg(target_os = "android")]
+    if let Err(e) = android::jni::call_with_string("setCloseLabel", label) {
+        tracing::warn!("notification labels: {e:#}");
+    }
+    #[cfg(not(target_os = "android"))]
+    let _ = label;
+}
+
 /// Runtime permissions Android asks for; desktop needs none.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Permission {

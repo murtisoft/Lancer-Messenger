@@ -1,3 +1,6 @@
+=== Slint Royalty-free 2.0
+slint 1
+
 # Slint Royalty-free Desktop, Mobile, and Web Applications License
 
 Version 2.0

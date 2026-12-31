@@ -1,5 +1,9 @@
 #!/usr/bin/env bash
+#================================================================================================
 # Writes resources/credits/crates.txt.
+# Non rust third party content needs to be added manually to the credits folder.
+#================================================================================================
+
 set -euo pipefail
 cd "$(dirname "$0")/../.."
 export PATH="$PATH:$(cygpath -u "$USERPROFILE")/.cargo/bin"

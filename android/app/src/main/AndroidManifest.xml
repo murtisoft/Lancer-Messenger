@@ -28,6 +28,7 @@
             android:name="app.lancer.LancerActivity"
             android:windowSoftInputMode="adjustResize"
             android:exported="true"
+            android:launchMode="singleTask"
             android:theme="@android:style/Theme.Material.NoActionBar"
             android:configChanges="orientation|keyboardHidden|screenSize|screenLayout|smallestScreenSize|uiMode|density|keyboard|navigation|fontScale|locale|layoutDirection">
             <meta-data android:name="android.app.lib_name" android:value="lancer" />
