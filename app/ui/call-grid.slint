@@ -3,20 +3,23 @@ import { Avatar } from "avatar.slint";
 import { CallTile } from "types.slint";
 
 // The picture part of a call, 1:1 or group chat, shown only while someone in it sends video (an
-// audio-only call has just the call bar): one tile per participant (us included), up to 8, laid
-// out 1 x 2, 2 x 2, then 2 rows x 4 columns (on a narrow screen, under 480px: 1 column for one
-// tile, else 2 columns x up to 4 rows). A tile shows the person's video while they send one and
+// audio-only call has just the call bar): one tile per participant (us included), up to 8, in the
+// rows and columns that give the largest 16:9 pictures for the grid's size and tile count. A tile shows the person's video while they send one and
 // their avatar otherwise. Rust fills `tiles` (see `calls.rs`).
 export component CallGrid inherits Rectangle {
     in property <[CallTile]> tiles;
 
     property <int> count: root.tiles.length;
-    property <bool> narrow: root.width < 480px;
-    property <float> cols: root.narrow ? (root.count <= 1 ? 1 : 2) : root.count <= 2 ? Math.max(root.count, 1) : root.count <= 4 ? 2 : 4;
+    // width of the 16:9 picture that fits a tile when there are `c` columns
+    pure function picture-width(c: int) -> length {
+        return c > root.count ? 0px : Math.min(root.width / c, root.height / Math.ceil(root.count / c) * 16 / 9);
+    }
+    pure function better(a: int, b: int) -> int {
+        return root.picture-width(b) > root.picture-width(a) ? b : a;
+    }
+    property <int> cols: root.better(root.better(root.better(root.better(root.better(root.better(root.better(1, 2), 3), 4), 5), 6), 7), 8);
     property <float> rows: Math.max(Math.ceil(root.count / root.cols), 1);
     property <length> gap: 2px;
-    // A height that suits the tile count: parents can use `height: grid.wanted-height`.
-    out property <length> wanted-height: root.rows * 150px;
 
     background: Theme.bg-rail;
     clip: true;
@@ -25,7 +28,9 @@ export component CallGrid inherits Rectangle {
         // whole pixels only: text on a fractional position comes out warped
         width: Math.floor(root.width / root.cols / 1px) * 1px;
         height: Math.floor(root.height / root.rows / 1px) * 1px;
-        x: Math.mod(i, root.cols) * self.width;
+        // a last row that is not full is centred
+        x: Math.mod(i, root.cols) * self.width
+            + Math.floor((root.cols - Math.min(root.cols, root.count - Math.floor(i / root.cols) * root.cols)) * self.width / 2px) * 1px;
         y: Math.floor(i / root.cols) * self.height;
 
         Rectangle {

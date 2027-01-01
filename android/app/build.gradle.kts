@@ -5,9 +5,11 @@ plugins {
     id("org.jetbrains.kotlin.android") version "1.9.24"
 }
 
-// `android-build.sh` passes the app version (2026.N, from the root Cargo.toml) and N as the version code.
-val appVersion = (project.findProperty("appVersion") as String?) ?: "2026"
-val appCode = (project.findProperty("appCode") as String?)?.toIntOrNull() ?: 1
+// `android-build.sh` passes the app version (YEAR.N, from the root Cargo.toml).
+val appVersion = (project.findProperty("appVersion") as String?) ?: "2027.0"
+// N restarts every year, but the version code must be positive and keep rising: YEAR * 10000 + N
+val versionParts = appVersion.split(".").map { it.toIntOrNull() ?: 0 }
+val appCode = versionParts[0] * 10000 + versionParts.getOrElse(1) { 0 }
 
 // build output goes under the workspace `target/`, not `android/app/build`
 layout.buildDirectory.set(rootProject.file("../target/android/build"))

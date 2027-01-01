@@ -44,6 +44,26 @@ pub fn set_close_label(label: &str) {
     let _ = label;
 }
 
+/// Android: the translated text of the bubble shown on quitting from the notification. A no-op on desktop.
+pub fn set_stopped_label(label: &str) {
+    #[cfg(target_os = "android")]
+    if let Err(e) = android::jni::call_with_string("setStoppedLabel", label) {
+        tracing::warn!("notification labels: {e:#}");
+    }
+    #[cfg(not(target_os = "android"))]
+    let _ = label;
+}
+
+/// Android: the translated text of the bubble shown on a first Back at the top. A no-op on desktop.
+pub fn set_again_label(label: &str) {
+    #[cfg(target_os = "android")]
+    if let Err(e) = android::jni::call_with_string("setAgainLabel", label) {
+        tracing::warn!("notification labels: {e:#}");
+    }
+    #[cfg(not(target_os = "android"))]
+    let _ = label;
+}
+
 /// Runtime permissions Android asks for; desktop needs none.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Permission {

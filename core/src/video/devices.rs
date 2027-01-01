@@ -1,6 +1,6 @@
 //! The video source list of the settings page: `Still image` (a black 720p picture with the user's
-//! avatar centred; the default and always there), `Desktop 1..n`, then the webcams. Windows are not
-//! listed here (not offered). `build_device_list` is pure; the
+//! avatar centred; the default and always there), `Desktop 1..n`, then the webcams.
+//! `build_device_list` is pure; the
 //! `SourceWatcher` notices plugged and unplugged screens and cameras (give `update` a fresh list).
 //! Fallback rule as for the microphone: a wanted source that is gone shows (and uses) `Still image`.
 
@@ -37,7 +37,7 @@ impl Choice {
         if key == STILL_KEY {
             return Some(Choice::Still);
         }
-        VideoSource::from_key(key).filter(|s| !matches!(s, VideoSource::Screen(ScreenSource::Window(_)))).map(Choice::Source)
+        VideoSource::from_key(key).map(Choice::Source)
     }
 }
 
@@ -48,15 +48,14 @@ pub struct DeviceEntry {
 }
 
 /// `Still image`, monitors as `Desktop 1..n` (in the given order), then cameras by index (their own name, or
-/// `Camera <n>`). Equal names get " (2)", " (3)". Windows in `screens` are ignored. Pure.
+/// `Camera <n>`). Equal names get " (2)", " (3)". Pure.
 pub fn build_device_list(cameras: &[CameraEntry], screens: &[ScreenEntry]) -> Vec<DeviceEntry> {
     // monitors keep the order the system code gave them (display number / position), duplicates dropped
     let mut monitors: Vec<u32> = Vec::new();
     for s in screens {
-        if let ScreenSource::Monitor(id) = s.source {
-            if !monitors.contains(&id) {
-                monitors.push(id);
-            }
+        let ScreenSource::Monitor(id) = s.source;
+        if !monitors.contains(&id) {
+            monitors.push(id);
         }
     }
     let mut cams: Vec<&CameraEntry> = cameras.iter().collect();
@@ -152,9 +151,6 @@ mod tests {
     fn mon(id: u32) -> ScreenEntry {
         ScreenEntry { source: ScreenSource::Monitor(id), name: format!("m{id}") }
     }
-    fn win(id: u32) -> ScreenEntry {
-        ScreenEntry { source: ScreenSource::Window(id), name: "w".into() }
-    }
     fn names(list: &[DeviceEntry]) -> Vec<&str> {
         list.iter().map(|e| e.name.as_str()).collect()
     }
@@ -167,8 +163,8 @@ mod tests {
     }
 
     #[test]
-    fn order_is_still_then_desktops_then_webcams_and_windows_are_left_out() {
-        let list = build_device_list(&[cam(1, "Cam B"), cam(0, "Cam A")], &[win(7), mon(5), mon(6), win(8)]);
+    fn order_is_still_then_desktops_then_webcams() {
+        let list = build_device_list(&[cam(1, "Cam B"), cam(0, "Cam A")], &[mon(5), mon(6)]);
         assert_eq!(names(&list), vec!["Still image", "Desktop 1", "Desktop 2", "Cam A", "Cam B"]);
         assert_eq!(list[1].choice, Choice::Source(VideoSource::Screen(ScreenSource::Monitor(5))));
         assert_eq!(list[3].choice, Choice::Source(VideoSource::Camera(0)), "cameras are sorted by index");
@@ -189,7 +185,7 @@ mod tests {
     }
 
     #[test]
-    fn keys_round_trip_and_windows_are_refused() {
+    fn keys_round_trip_and_bad_keys_are_refused() {
         let all = [Choice::Still, Choice::Source(VideoSource::Camera(2)), Choice::Source(VideoSource::Screen(ScreenSource::Monitor(65537)))];
         for c in all {
             assert_eq!(Choice::from_key(&c.key()), Some(c), "{c:?}");

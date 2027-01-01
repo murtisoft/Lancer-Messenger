@@ -29,6 +29,7 @@ pub mod notify;
 pub mod outbox;
 pub mod presence;
 pub mod preview;
+pub mod procstat;
 pub mod protocol;
 pub mod secure;
 pub mod share;

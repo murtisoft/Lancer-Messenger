@@ -1,6 +1,6 @@
 //! Avatar pictures: 64x64 lossless WebP with a rounded-square alpha mask baked into the pixels (so
 //! they look right even where the renderer cannot clip to rounded corners), no ICC profile or metadata.
-//! `process` makes one from any picture the user picks (PNG, JPEG, WebP): centre-cropped to a square,
+//! `process` makes one from any picture the user picks (PNG, JPEG, WebP, BMP, GIF): centre-cropped to a square,
 //! scaled, masked. `accept_received` checks what a peer sent: decoded with size limits, a 64x64 WebP
 //! is used as it is, anything else is converted like `process` (None for what cannot be decoded).
 
@@ -9,6 +9,9 @@ use std::io::Cursor;
 use anyhow::{anyhow, Result};
 use image::{codecs::webp::WebPEncoder, imageops::FilterType, DynamicImage, ExtendedColorType, ImageDecoder, ImageFormat, ImageReader, Limits, RgbaImage};
 
+/// File extensions `process` can decode (the image formats this crate is built with); the file
+/// chooser offers these.
+pub const INPUT_EXTENSIONS: [&str; 6] = ["png", "jpg", "jpeg", "webp", "bmp", "gif"];
 /// Side of a stored avatar in pixels.
 pub const SIZE: u32 = 64;
 /// Corner radius as a fraction of the side.

@@ -23,11 +23,11 @@ pub fn set_dialog_parent<C: slint::ComponentHandle + 'static>(ui: &C) {
     DIALOG.with_borrow_mut(|slot| *slot = Some(Box::new(make)));
 }
 
-/// File chooser. `images_only` limits it to png/jpg/jpeg (avatar). Returns at once, so the UI keeps
+/// File chooser. `images_only` limits it to pictures an avatar can be made from. Returns at once, so the UI keeps
 /// running; `done` gets the file on the UI thread, and is not called when the dialog is cancelled.
 pub fn pick_file(images_only: bool, done: impl FnOnce(PathBuf) + 'static) {
     let dialog = DIALOG.with_borrow(|make| make.as_ref().map_or_else(rfd::AsyncFileDialog::new, |make| make()));
-    let dialog = if images_only { dialog.add_filter("Images", &["png", "jpg", "jpeg"]) } else { dialog };
+    let dialog = if images_only { dialog.add_filter("Images", &lancer_core::avatar::INPUT_EXTENSIONS) } else { dialog };
     let picked = dialog.pick_file();
     let shown = slint::spawn_local(async move {
         if let Some(file) = picked.await {
@@ -232,6 +232,14 @@ pub fn take_open_target() -> Option<String> {
 }
 
 // The rest only matters on Android.
+
+#[allow(dead_code)]
+pub fn take_back() -> bool {
+    false
+}
+
+#[allow(dead_code)]
+pub fn back_at_top() {}
 
 #[allow(dead_code)]
 pub fn vibrate() {}

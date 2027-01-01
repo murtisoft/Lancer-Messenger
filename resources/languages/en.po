@@ -137,7 +137,7 @@ msgid "The camera stopped; showing the still image instead."
 msgstr ""
 
 #: app/src/capture.rs
-msgid "Screen sharing stopped: the window or screen is no longer available."
+msgid "Screen sharing stopped: the screen is no longer available."
 msgstr ""
 
 #: app/src/chat_model.rs
@@ -238,18 +238,6 @@ msgstr ""
 
 #: app/src/sending.rs
 msgid "Folders can't be sent"
-msgstr ""
-
-#: app/src/sources.rs
-msgid "Cameras"
-msgstr ""
-
-#: app/src/sources.rs
-msgid "Screens"
-msgstr ""
-
-#: app/src/sources.rs
-msgid "Windows"
 msgstr ""
 
 #: app/src/toast.rs
@@ -368,6 +356,14 @@ msgstr ""
 msgid "Close"
 msgstr ""
 
+#: app/src/wiring.rs
+msgid "Press Back again to exit."
+msgstr ""
+
+#: app/src/wiring.rs
+msgid "Stopped. You won't receive any more messages."
+msgstr ""
+
 #: app/src/wiring.rs app/ui/main.slint app/ui/settings-panel.slint
 msgid "System default"
 msgstr ""
@@ -442,6 +438,26 @@ msgstr ""
 
 #: app/ui/chat-view.slint
 msgid "Copy link"
+msgstr ""
+
+#: app/ui/credits.slint app/ui/settings-panel.slint
+msgid "Credits"
+msgstr ""
+
+#: app/ui/credits.slint app/ui/sidebar.slint
+msgid "Back"
+msgstr ""
+
+#: app/ui/credits.slint
+msgid "Authors"
+msgstr ""
+
+#: app/ui/credits.slint
+msgid "Translators"
+msgstr ""
+
+#: app/ui/credits.slint
+msgid "Third-party licenses"
 msgstr ""
 
 #: app/ui/file-card.slint
@@ -636,10 +652,6 @@ msgstr ""
 msgid "About"
 msgstr ""
 
-#: app/ui/settings-panel.slint
-msgid "Credits"
-msgstr ""
-
 #: app/ui/settings-personal.slint
 msgid "Personal"
 msgstr ""
@@ -670,10 +682,6 @@ msgstr ""
 
 #: app/ui/settings-personal.slint
 msgid "Status:"
-msgstr ""
-
-#: app/ui/sidebar.slint
-msgid "Back"
 msgstr ""
 
 #: app/ui/sidebar.slint

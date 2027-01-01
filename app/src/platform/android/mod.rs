@@ -96,6 +96,18 @@ pub fn take_open_target() -> Option<String> {
     })
 }
 
+/// Whether Back was pressed since the last call (Android).
+pub fn take_back() -> bool {
+    matches!(jni::call_string("takeBack"), Ok(Some(_)))
+}
+
+/// Android: Back with nothing left to close; warns first, quits on a second press.
+pub fn back_at_top() {
+    if let Err(e) = jni::call_void("backAtTop") {
+        tracing::warn!("Back at the top: {e:#}");
+    }
+}
+
 /// Ask for `permission` (a system dialog on Android; nothing when it is already granted or not needed).
 /// Returns at once: whoever needs the permission retries later, as devices are polled anyway.
 pub fn request_permission(permission: Permission) {

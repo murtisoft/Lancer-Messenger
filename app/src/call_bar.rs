@@ -268,6 +268,7 @@ impl App {
         crate::platform::set_call_audio(false);
         crate::platform::set_keep_alive(self.keep_running, false); // Android: back to the quiet notification, or off
         self.set_call_chat(None);
+        self.video.log_stats("hang-up");
         if let Some(ui) = self.ui.upgrade() {
             ui.set_call_active(false);
             // every toggle is back to on (a mute or deafen from the call must not outlive it)

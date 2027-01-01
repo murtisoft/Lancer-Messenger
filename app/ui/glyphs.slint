@@ -1,0 +1,32 @@
+// Small symbols drawn as shapes instead of font characters: a character sits wherever its font puts it
+// in the line box, a shape is exactly centred by its own size.
+
+export component CrossMark inherits Path {
+    width: 12px;
+    height: 12px;
+    viewbox-width: 12;
+    viewbox-height: 12;
+    commands: "M 1 1 L 11 11 M 11 1 L 1 11";
+    stroke-width: 1.8px;
+}
+
+// points down: a closed dropdown
+export component DownTriangle inherits Path {
+    in property <color> color;
+    width: 10px;
+    height: 6px;
+    viewbox-width: 10;
+    viewbox-height: 6;
+    commands: "M 0 0 L 10 0 L 5 6 Z";
+    fill: root.color;
+}
+
+// the shape of U+21A9, the hooked arrow
+export component ReturnArrow inherits Path {
+    width: 18px;
+    height: 16px;
+    viewbox-width: 16;
+    viewbox-height: 14;
+    commands: "M 6 1 L 2 5 L 6 9 M 2 5 L 10 5 C 15.3 5 15.3 13 10 13 L 6 13";
+    stroke-width: 1.8px;
+}

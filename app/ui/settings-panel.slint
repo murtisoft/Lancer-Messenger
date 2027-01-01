@@ -1,10 +1,10 @@
 import { Tr } from "tr.slint";
-import { Icons } from "icons.slint";
 import { Theme } from "theme.slint";
 import { UserStatus } from "types.slint";
 import { Credits } from "credits.slint";
 import { PersonalSection } from "settings-personal.slint";
 import { FocusSpot } from "focus-spot.slint";
+import { CrossMark } from "glyphs.slint";
 import { Dropdown, FieldLabel, FilledButton, KeyBox, KeyFocus, Scrollbar, SectionTitle, SmallButton, Switch, ThresholdSlider } from "controls.slint";
 
 // Settings page shown in the chat area (right side) instead of a popup. One scrolling page:
@@ -137,7 +137,7 @@ export component SettingsPanel inherits Rectangle {
             accessible-label: Tr.t("Close", @tr("Close"));
             accessible-action-default => { root.commit(); root.close(); }
             KeyFocus { report-focus: false; border-radius: parent.border-radius; activate => { root.commit(); root.close(); } }
-            Text { x: 0; y: 0; width: parent.width; height: parent.height; text: Icons.glyph-close; color: Theme.text-secondary; font-size: Theme.font-md; horizontal-alignment: center; vertical-alignment: center; }
+            CrossMark { x: (parent.width - self.width) / 2; y: (parent.height - self.height) / 2; stroke: Theme.text-secondary; }
             close-touch := TouchArea { clicked => { root.commit(); root.close(); } }
         }
         Rectangle { y: parent.height - 1px; height: 1px; background: Theme.border; }

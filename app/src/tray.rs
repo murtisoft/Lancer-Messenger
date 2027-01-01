@@ -1,5 +1,5 @@
-//! Desktop tray icon (not built for Android). Closing or minimizing the window hides it to the
-//! tray. A left click on the icon brings the window forward (never hides it); the menu ("Show/Hide",
+//! Desktop tray icon (not built for Android). Closing the window hides it to the
+//! tray; minimizing is left to the system. A left click on the icon brings the window forward (never hides it); the menu ("Show/Hide",
 //! "Exit") opens on right click. Linux trays report no clicks, so there only the menu works.
 
 use std::{
@@ -154,7 +154,8 @@ fn hide_window(ui: &MainWindow) {
 }
 
 fn toggle(ui: &MainWindow) {
-    if ui.window().is_visible() {
+    // a minimized window counts as visible: "Show/Hide" brings it back then
+    if ui.window().is_visible() && !ui.window().is_minimized() {
         hide_window(ui);
     } else {
         ui.window().set_minimized(false);
@@ -188,7 +189,7 @@ pub fn show_window(ui: &MainWindow) {
     crate::platform::set_window_icon(ui);
 }
 
-/// Create the tray and hook window close/minimize. On error nothing is changed: the caller keeps
+/// Create the tray and hook window close. On error nothing is changed: the caller keeps
 /// the normal "close = quit" behaviour.
 pub fn install(ui: &MainWindow) -> Result<Tray> {
     #[cfg(target_os = "linux")]
@@ -211,7 +212,7 @@ pub fn install(ui: &MainWindow) -> Result<Tray> {
         }
     });
 
-    // Tray events arrive on global channels; poll them (and the minimized state) from the UI thread.
+    // Tray events arrive on global channels; poll them from the UI thread.
     let timer = Timer::default();
     timer.start(TimerMode::Repeated, Duration::from_millis(150), move || {
         let Some(ui) = weak.upgrade() else { return };
@@ -230,10 +231,6 @@ pub fn install(ui: &MainWindow) -> Result<Tray> {
             if let TrayIconEvent::Click { button: MouseButton::Left, button_state: MouseButtonState::Up, .. } = ev {
                 bring_forward(&ui);
             }
-        }
-        if ui.window().is_visible() && ui.window().is_minimized() {
-            ui.window().set_minimized(false);
-            hide_window(&ui);
         }
     });
 

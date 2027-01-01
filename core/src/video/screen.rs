@@ -1,4 +1,4 @@
-//! Screen and window capture with `xcap`: a thread grabs the chosen monitor or window about
+//! Screen capture with `xcap`: a thread grabs the chosen monitor about
 //! `DEFAULT_FPS` times a second and keeps the newest picture in a `FrameSlot`, exactly like the
 //! camera does, so everything after the slot (encoding, sending, preview) is the same for both.
 
@@ -15,7 +15,7 @@ use std::{
 
 use anyhow::{anyhow, ensure, Context, Result};
 #[cfg(not(target_os = "android"))]
-use xcap::{Monitor, Window};
+use xcap::Monitor;
 
 use super::{
     frame::{Frame, MAX_DIMENSION},
@@ -24,15 +24,14 @@ use super::{
 };
 
 pub const DEFAULT_FPS: u32 = 10;
-/// This many failed grabs in a row end the capture (window closed, display gone).
+/// This many failed grabs in a row end the capture (display gone).
 const MAX_CONSECUTIVE_ERRORS: u32 = 10;
 const OPEN_TIMEOUT: Duration = Duration::from_secs(5);
 
-/// What to capture. The numbers are the system's ids of the monitor / window.
+/// What to capture. The numbers are the system's ids of the monitor.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum ScreenSource {
     Monitor(u32),
-    Window(u32),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -48,7 +47,7 @@ pub fn display_number(name: &str) -> Option<u32> {
     up[at..].chars().take_while(char::is_ascii_digit).collect::<String>().parse().ok()
 }
 
-/// Monitors only (no window scan, which is slow and noisy), in the order people count them: by the
+/// Monitors in the order people count them: by the
 /// system's display number when the name has one, else primary first, then left to right, top to bottom.
 #[cfg(not(target_os = "android"))]
 pub fn list_monitors() -> Result<Vec<ScreenEntry>> {
@@ -69,29 +68,6 @@ pub fn list_monitors() -> Result<Vec<ScreenEntry>> {
     Ok(Vec::new())
 }
 
-#[cfg(target_os = "android")]
-pub fn list_screens() -> Result<Vec<ScreenEntry>> {
-    Ok(Vec::new())
-}
-
-/// All monitors, then all visible (not minimized, titled) windows, in the system's order.
-#[cfg(not(target_os = "android"))]
-pub fn list_screens() -> Result<Vec<ScreenEntry>> {
-    let mut out = list_monitors()?;
-    if let Ok(windows) = Window::all() {
-        for w in windows {
-            let (Ok(id), Ok(title)) = (w.id(), w.title()) else { continue };
-            if title.trim().is_empty() || w.is_minimized().unwrap_or(false) {
-                continue;
-            }
-            let app = w.app_name().unwrap_or_default();
-            let name = if app.is_empty() { title } else { format!("{app} - {title}") };
-            out.push(ScreenEntry { source: ScreenSource::Window(id), name });
-        }
-    }
-    Ok(out)
-}
-
 /// RGBA pixels (as `xcap` delivers them) to a `Frame`: drops the alpha channel, and keeps only every
 /// n-th pixel when the picture is bigger than `MAX_DIMENSION` (5K and 8K displays).
 pub fn rgba_to_frame(width: u32, height: u32, rgba: &[u8]) -> Result<Frame> {
@@ -110,34 +86,16 @@ pub fn rgba_to_frame(width: u32, height: u32, rgba: &[u8]) -> Result<Frame> {
 }
 
 #[cfg(not(target_os = "android"))]
-enum Target {
-    Monitor(Monitor),
-    Window(Window),
+fn find_monitor(source: ScreenSource) -> Result<Monitor> {
+    let ScreenSource::Monitor(id) = source;
+    let all = Monitor::all().map_err(|e| anyhow!("{e}"))?;
+    all.into_iter().find(|m| m.id().ok() == Some(id)).context("that screen is gone")
 }
 
 #[cfg(not(target_os = "android"))]
-impl Target {
-    fn find(source: ScreenSource) -> Result<Target> {
-        match source {
-            ScreenSource::Monitor(id) => {
-                let all = Monitor::all().map_err(|e| anyhow!("{e}"))?;
-                all.into_iter().find(|m| m.id().ok() == Some(id)).map(Target::Monitor).context("that screen is gone")
-            }
-            ScreenSource::Window(id) => {
-                let all = Window::all().map_err(|e| anyhow!("{e}"))?;
-                all.into_iter().find(|w| w.id().ok() == Some(id)).map(Target::Window).context("that window is gone")
-            }
-        }
-    }
-
-    fn grab(&self) -> Result<Frame> {
-        let img = match self {
-            Target::Monitor(m) => m.capture_image(),
-            Target::Window(w) => w.capture_image(),
-        }
-        .map_err(|e| anyhow!("{e}"))?;
-        rgba_to_frame(img.width(), img.height(), img.as_raw())
-    }
+fn grab(monitor: &Monitor) -> Result<Frame> {
+    let img = monitor.capture_image().map_err(|e| anyhow!("{e}"))?;
+    rgba_to_frame(img.width(), img.height(), img.as_raw())
 }
 
 /// Marks a `Worker` as a screen capture.
@@ -178,14 +136,14 @@ impl ScreenCapture {
 
 #[cfg(not(target_os = "android"))]
 fn capture_loop(source: ScreenSource, slot: FrameSlot, period: Duration, stop: Arc<AtomicBool>, opened: mpsc::Sender<Result<(), String>>) {
-    let target = match Target::find(source).and_then(|t| t.grab().map(|first| (t, first))) {
-        Ok((target, first)) => {
+    let monitor = match find_monitor(source).and_then(|m| grab(&m).map(|first| (m, first))) {
+        Ok((monitor, first)) => {
             if stop.load(Ordering::Relaxed) {
                 return; // the opening was dropped or timed out: nothing may be sent
             }
             slot.put(first);
             let _ = opened.send(Ok(()));
-            target
+            monitor
         }
         Err(e) => {
             let _ = opened.send(Err(format!("{e:#}")));
@@ -195,7 +153,7 @@ fn capture_loop(source: ScreenSource, slot: FrameSlot, period: Duration, stop: A
     let mut errors = 0;
     while !stop.load(Ordering::Relaxed) {
         let started = Instant::now();
-        match target.grab() {
+        match grab(&monitor) {
             Ok(frame) => {
                 errors = 0;
                 if !stop.load(Ordering::Relaxed) {

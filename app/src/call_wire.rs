@@ -146,6 +146,12 @@ pub(crate) fn wire(ui: &MainWindow, app: &Rc<RefCell<App>>, engine: &Engine) -> 
         let Some(ui) = weak.upgrade() else { return };
         ticks += 1;
         poll_opening(&app, &engine);
+        // At start-up and then every minute: memory use, in a call or not (the settings preview counts too).
+        if ticks % 600 == 1 {
+            let a = app.borrow();
+            let preview = if ui.get_cam_testing() { a.cam_choice.key() } else { "off".to_string() };
+            lancer_core::procstat::log("minute", &format!("call video: {}, preview: {preview}", a.video.source_name()));
+        }
         if ticks % 10 == 0 {
             app.borrow_mut().poll_audio(); // devices unplugged / plugged in
             app.borrow_mut().poll_sound(); // sound output unplugged / changed; ringtone follows the settings

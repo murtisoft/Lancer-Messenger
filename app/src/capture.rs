@@ -102,6 +102,21 @@ impl VideoUi {
         matches!(self.capture, Some(Capture::Screen(_))) || matches!(self.waiting, Some(Waiting { source: Pending::Screen(_), .. }))
     }
 
+    /// What we send, for the debug log.
+    pub(crate) fn source_name(&self) -> &'static str {
+        match &self.capture {
+            Some(Capture::Still(_)) => "still",
+            _ if self.sharing() => "screen",
+            _ if self.camera_on() => "camera",
+            _ => "none",
+        }
+    }
+
+    /// Log memory use together with what is being sent.
+    pub(crate) fn log_stats(&self, event: &str) {
+        lancer_core::procstat::log(event, &format!("call video: {}", self.source_name()));
+    }
+
     /// No picture has gone out since the video was last off.
     pub(crate) fn was_off(&self) -> bool {
         self.waiting.as_ref().map_or(self.capture.is_none(), |w| w.video_was_off)
@@ -177,6 +192,9 @@ impl App {
         if let Some(slot) = self.capture_slot() {
             slot.clear();
         }
+        if was_on {
+            self.video.log_stats("video stop");
+        }
         was_on
     }
 
@@ -197,6 +215,7 @@ impl App {
                 false
             }
         };
+        self.video.log_stats("video start");
         self.refresh_video();
         started
     }
@@ -206,6 +225,7 @@ impl App {
 pub(crate) fn switch_source(app: &Rc<RefCell<App>>, engine: &Engine, choice: Choice) {
     let video_was_off = app.borrow().video.was_off();
     let started = app.borrow_mut().start_capture(choice);
+    app.borrow().video.log_stats("video start");
     match started {
         Ok(Started::Opening) => refresh_any(app), // the buttons show it at once
         Ok(Started::Now { fell_back }) => announce(app, engine, video_was_off, Ok(fell_back)),
@@ -258,7 +278,7 @@ pub(crate) fn poll_capture(app: &Rc<RefCell<App>>, engine: &Engine) {
         app.borrow().cue(Sound::CamOff);
         switch_source(app, engine, Choice::Still);
     } else if screen_died {
-        app.borrow_mut().call_note(tr("Screen sharing stopped: the window or screen is no longer available."));
+        app.borrow_mut().call_note(tr("Screen sharing stopped: the screen is no longer available."));
         stop_source(app, engine); // plays the cue
     }
 }

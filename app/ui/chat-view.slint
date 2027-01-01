@@ -68,7 +68,8 @@ export component ChatView inherits Rectangle {
             root.drag-to-pointer();
         }
     }
-    // Middle-click autoscroll: the further the pointer is from where it started, the faster; any click stops.
+    // Middle-button autoscroll: the further the pointer is from where it started, the faster. A click toggles
+    // it (any next click stops); holding the button scrolls only until it is let go.
     property <bool> auto-scroll;
     property <length> auto-x;      // start point, in the log
     property <length> auto-y;
@@ -78,6 +79,35 @@ export component ChatView inherits Rectangle {
         root.auto-y = y - log.absolute-position.y;
         root.auto-now = root.auto-y;
         root.auto-scroll = true;
+    }
+    property <bool> middle-down;
+    property <bool> middle-held;   // down long enough, or moved far enough, to count as a hold
+    Timer {
+        interval: 250ms;
+        running: root.middle-down && !root.middle-held;
+        triggered => { root.middle-held = true; }
+    }
+    // Every pointer event of the log goes through this; true when it belonged to the middle button.
+    // The area that got the press also gets its moves and release.
+    function middle-pointer(e: PointerEvent, x: length, y: length) -> bool {
+        if (e.kind == PointerEventKind.down && e.button == PointerEventButton.middle) {
+            root.start-auto-scroll(x, y);
+            root.middle-held = false;
+            root.middle-down = true;
+            return true;
+        }
+        if (root.middle-down && e.kind == PointerEventKind.move) {
+            root.auto-now = y - log.absolute-position.y;
+            if (abs(root.auto-now - root.auto-y) > 8px) { root.middle-held = true; }
+            return true;
+        }
+        if (root.middle-down && (e.kind == PointerEventKind.cancel
+                || (e.kind == PointerEventKind.up && e.button == PointerEventButton.middle))) {
+            if (root.middle-held || e.kind == PointerEventKind.cancel) { root.auto-scroll = false; }
+            root.middle-down = false;
+            return true;
+        }
+        return false;
     }
     Timer {
         interval: 16ms;
@@ -132,9 +162,8 @@ export component ChatView inherits Rectangle {
         chat-menu.show();
     }
     function context-pointer(e: PointerEvent, x: length, y: length, link: string) {
-        if (e.kind == PointerEventKind.down && e.button == PointerEventButton.middle) {
-            root.start-auto-scroll(x, y);
-        } else if (e.kind == PointerEventKind.down) {
+        if (root.middle-pointer(e, x, y)) { return; }
+        if (e.kind == PointerEventKind.down) {
             root.held = false;
             root.holding = ChatLayout.finger && e.button == PointerEventButton.left;
         } else if (e.kind == PointerEventKind.up) {
@@ -161,6 +190,8 @@ export component ChatView inherits Rectangle {
 
     property <length> input-area-h: message-box.wanted-height;
     property <length> typing-h: root.typing-text != "" ? Math.ceil(Theme.font-sm * 1.6 / 1px) * 1px : 0px;
+    // everything here that is not the chat log
+    out property <length> fixed-h: Theme.header-height + root.input-area-h + root.typing-h;
 
     // the chat log as laid out by Rust; asked again whenever an argument changes
     // Re-wrapping is the costly part of a resize, so it waits until the width has stopped changing.
@@ -279,9 +310,8 @@ export component ChatView inherits Rectangle {
                         }
                     }
                     pointer-event(e) => {
-                        if (e.kind == PointerEventKind.down && e.button == PointerEventButton.middle) {
-                            root.start-auto-scroll(self.absolute-position.x + self.mouse-x, self.absolute-position.y + self.mouse-y);
-                        } else if (e.kind == PointerEventKind.down && e.button == PointerEventButton.left) {
+                        if (root.middle-pointer(e, self.absolute-position.x + self.mouse-x, self.absolute-position.y + self.mouse-y)) { return; }
+                        if (e.kind == PointerEventKind.down && e.button == PointerEventButton.left) {
                             keys.focus();
                             root.dragging = true;
                             root.drag-x = a.x + self.mouse-x;

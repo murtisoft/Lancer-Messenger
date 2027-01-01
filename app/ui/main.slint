@@ -184,9 +184,25 @@ export component MainWindow inherits Window {
     callback category-toggled(string);
     callback chat-selected(int);
 
+    // set when an Escape found nothing to go back from; Android's Back then leaves the app (startup.rs)
+    in-out property <bool> back-unused;
+
     // Key presses that no focused control handled bubble up to here.
-    FocusScope {
+    nav := FocusScope {
         init => { self.focus(); }
+        // one step back, for Escape, Android's Back and the narrow arrow: credits, emoji picker, list, page
+        function go-back() -> bool {
+            self.focus();   // a control that gets hidden must not keep the keys
+            if (root.pane == Pane.settings && (!root.narrow || root.show-chat) && settings.back()) { return true; }
+            if (root.emoji-open && root.pane == Pane.chat && (!root.narrow || root.show-chat)) { root.emoji-open = false; return true; }
+            if (root.narrow) {
+                if (!root.show-chat) { return false; }   // the list is the top: nothing left to go back to
+                root.show-chat = false;
+                return true;
+            }
+            if (root.pane != Pane.chat) { root.pane = Pane.chat; return true; }   // settings / new group chat / invite page
+            false
+        }
         property <string> taken;   // the Ctrl+Alt chord taken below, so its key repeats don't type
         // Ctrl+Alt is also AltGr, which types in the message box: a bound chord is taken before the box sees it
         capture-key-pressed(e) => {
@@ -198,12 +214,10 @@ export component MainWindow inherits Window {
         }
         key-pressed(e) => {
             if (e.repeat || e.text == Key.Control || e.text == Key.Shift || e.text == Key.Alt || e.text == Key.Meta) { return reject; }
-            // Escape (the Android back key) goes back from the page to the list on a narrow screen
+            // Escape goes back one step
             if (e.text == Key.Escape) {
-                if (root.pane == Pane.settings && (!root.narrow || root.show-chat) && settings.back()) { return accept; }
-                if (root.emoji-open && root.pane == Pane.chat) { root.emoji-open = false; return accept; }
-                if (root.narrow && root.show-chat) { root.show-chat = false; return accept; }
-                if (root.pane != Pane.chat) { root.pane = Pane.chat; return accept; }   // settings / new group chat / invite page
+                if (nav.go-back()) { return accept; }
+                root.back-unused = true;
                 return reject;
             }
             if (root.window-key(KeyText.chord(e))) { accept } else { reject }
@@ -286,8 +300,9 @@ export component MainWindow inherits Window {
                     hangup => { root.call-hangup(); }
                 }
                 if root.call-active && root.call-here && root.call-grid-visible && root.pane == Pane.chat: CallGrid {
-                    // a share of the window, so a tall phone screen gives its rows more room
-                    height: Math.min(self.wanted-height, panes.height * (root.narrow ? 0.6 : 0.5));
+                    // 60% of what the pictures share with the chat log (the column without the 48px call
+                    // bar and the chat's header and input), so they grow with the window
+                    height: Math.floor(Math.max(panes.height - panes.bar-h - 48px - chat-view.fixed-h, 0px) * 0.6 / 1px) * 1px;
                     tiles: root.call-tiles;
                 }
                 // The three pages share one cell and are all created once: switching pages only toggles
@@ -296,7 +311,7 @@ export component MainWindow inherits Window {
                 Rectangle {
                     vertical-stretch: 1;
                     horizontal-stretch: 1;
-                    ChatView {
+                    chat-view := ChatView {
                         draft-reset: root.draft-reset;
                         compact: root.width - (root.narrow ? 0px : Theme.sidebar-width) < 500px;
                         x: 0;
@@ -435,7 +450,7 @@ export component MainWindow inherits Window {
                 speaker-off-changed(v) => { root.speaker-off-changed(v); }
                 camera-off-changed(v) => { root.camera-off-changed(v); }
                 open-settings => { root.show-chat = true; if (root.pane == Pane.settings) { root.pane = Pane.chat; } else { root.open-settings(); } }
-                back => { root.show-chat = false; }
+                back => { nav.go-back(); }
             }
         }
     }

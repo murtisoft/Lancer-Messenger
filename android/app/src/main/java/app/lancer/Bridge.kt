@@ -21,6 +21,9 @@ import android.os.Build
 import android.os.Environment
 import android.os.Handler
 import android.os.Looper
+import android.os.Process
+import android.os.SystemClock
+import android.widget.Toast
 import android.os.VibrationEffect
 import android.os.Vibrator
 import android.os.VibratorManager
@@ -227,6 +230,18 @@ object Bridge {
         context.getSharedPreferences("labels", Context.MODE_PRIVATE).edit().putString("close", label).apply()
     }
 
+    /** The translated bubble text for a first Back at the top, read by [backAtTop]. */
+    @JvmStatic
+    fun setAgainLabel(context: Context, label: String) {
+        context.getSharedPreferences("labels", Context.MODE_PRIVATE).edit().putString("again", label).apply()
+    }
+
+    /** The translated bubble text for quitting, read by [KeepAliveService]. */
+    @JvmStatic
+    fun setStoppedLabel(context: Context, label: String) {
+        context.getSharedPreferences("labels", Context.MODE_PRIVATE).edit().putString("stopped", label).apply()
+    }
+
     /** Create the two notification channels: Messages and Calls (the keep-alive notice has its own, made by [KeepAliveService]). */
     private fun ensureChannels(context: Context, manager: NotificationManager) {
         // creating an existing channel again only updates its name
@@ -295,11 +310,51 @@ object Bridge {
     @Suppress("UNUSED_PARAMETER") // Rust passes the context to every method
     fun takeOpenTarget(context: Context): String? = openTarget.also { openTarget = null }
 
+    @Volatile
+    var backPressed = false
+
+    /** Non-null once after Back was pressed. */
+    @JvmStatic
+    @Suppress("UNUSED_PARAMETER") // Rust passes the context to every method
+    fun takeBack(context: Context): String? = if (backPressed) "".also { backPressed = false } else null
+
+    private var lastBack = -10_000L
+    private var exitHint: Toast? = null
+
+    /** Back with nothing left to close: a first press warns, a second within 2 seconds quits. */
+    @JvmStatic
+    @Suppress("UNUSED_PARAMETER")
+    fun backAtTop(context: Context) {
+        main.post {
+            val now = SystemClock.elapsedRealtime()
+            if (now - lastBack < 2000) {
+                exitHint?.cancel()
+                quit(context)
+            } else {
+                lastBack = now
+                val text = label(context, "again", "Press Back again to exit.")
+                exitHint = Toast.makeText(context.applicationContext, text, Toast.LENGTH_SHORT).also { it.show() }
+            }
+        }
+    }
+
+    /** Quit for good, on the main thread. The engine lives in this process: ending it closes the connections. */
+    fun quit(context: Context) {
+        val app = context.applicationContext
+        keepWanted = false
+        inCall = false
+        updateKeepAlive(app)   // stops the service, which removes its notification
+        activity?.finishAndRemoveTask()
+        Toast.makeText(app, label(app, "stopped", "Stopped. You won't receive any more messages."), Toast.LENGTH_SHORT).show()
+        // end the process only after the bubble: before Android 11 it goes away with the process
+        main.postDelayed({ Process.killProcess(Process.myPid()) }, 2200)
+    }
+
     // Keep-alive state, touched on the main thread only. The service (and so its notification) runs only
-    // while it is wanted and either the app is out of sight or a call needs the microphone.
+    // while it is wanted (the setting, or a running call), whether or not the app is in sight.
     private var keepWanted = false
+    var visible = false   // the activity is started (in sight)
     private var inCall = false
-    private var visible = false
     private val main = Handler(Looper.getMainLooper())
 
     /** Keep running in the background; `microphone` is true while a call is running. */
@@ -323,13 +378,12 @@ object Bridge {
         }
     }
 
-    /** Called by [LancerActivity] when it comes into or goes out of sight. */
-    fun setVisible(context: Context, now: Boolean) {
-        visible = now
+    /** Called by [LancerActivity] to (re)post the notice: on coming into sight and after a permission answer. */
+    fun refreshKeepAlive(context: Context) {
         updateKeepAlive(context.applicationContext)
     }
 
-    fun keepAliveNeeded(): Boolean = keepWanted && (inCall || !visible)
+    fun keepAliveNeeded(): Boolean = keepWanted
 
     private fun updateKeepAlive(context: Context) {
         val intent = Intent(context, KeepAliveService::class.java).putExtra("microphone", inCall)

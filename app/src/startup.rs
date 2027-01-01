@@ -169,6 +169,27 @@ pub(crate) fn start() -> Result<(), Box<dyn std::error::Error>> {
             }
         }
     });
+    // Android: Back arrives through the activity, polled often enough to feel immediate
+    #[cfg(target_os = "android")]
+    let _back = slint::Timer::default();
+    #[cfg(target_os = "android")]
+    _back.start(slint::TimerMode::Repeated, std::time::Duration::from_millis(100), {
+        let ui = ui.as_weak();
+        move || {
+            if !platform::take_back() {
+                return;
+            }
+            let Some(ui) = ui.upgrade() else { return };
+            // sent as Escape, so that an open menu or dropdown closes first, as it does on desktop
+            let text: slint::SharedString = slint::platform::Key::Escape.into();
+            ui.set_back_unused(false);
+            ui.window().dispatch_event(slint::platform::WindowEvent::KeyPressed { text: text.clone() });
+            ui.window().dispatch_event(slint::platform::WindowEvent::KeyReleased { text });
+            if ui.get_back_unused() {
+                platform::back_at_top();
+            }
+        }
+    });
     let _tick = slint::Timer::default();
     _tick.start(slint::TimerMode::Repeated, std::time::Duration::from_millis(500), {
         let (app, engine, ui) = (app.clone(), engine.clone(), ui.as_weak());
@@ -237,7 +258,7 @@ pub(crate) fn start() -> Result<(), Box<dyn std::error::Error>> {
         }
     });
 
-    // Desktop: closing/minimizing hides to the tray. Without a tray (or on Android) closing quits.
+    // Desktop: closing hides to the tray. Without a tray (or on Android) closing quits.
     #[cfg(not(target_os = "android"))]
     let _tray = match tray::install(&ui) {
         Ok(t) => Some(t),

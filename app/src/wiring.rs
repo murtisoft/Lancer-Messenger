@@ -90,6 +90,8 @@ fn apply_language(ui: &MainWindow, code: &str) {
         &tr("Lancer is running"),
     );
     platform::set_close_label(&tr("Close"));
+    platform::set_again_label(&tr("Press Back again to exit."));
+    platform::set_stopped_label(&tr("Stopped. You won't receive any more messages."));
     let global = ui.global::<Tr>();
     global.set_revision(global.get_revision().wrapping_add(1));
 }

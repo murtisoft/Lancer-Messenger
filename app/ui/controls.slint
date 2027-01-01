@@ -1,4 +1,5 @@
 import { Theme } from "theme.slint";
+import { DownTriangle } from "glyphs.slint";
 import { Icons } from "icons.slint";
 
 // Small reusable form controls for the settings panel (and the shared icon button).
@@ -145,16 +146,14 @@ export component Scrollbar inherits Rectangle {
 export component SectionTitle inherits Rectangle {
     in property <string> text;
     height: 44px;
-    // A filled strip with an accent bar on the left; the gap above separates it from the section before.
+    // A filled strip; the gap above separates it from the section before.
     Rectangle {
         y: 12px;
         height: parent.height - 12px;
         background: Theme.bg-rail;
         border-radius: Theme.radius-md;
-        clip: true;
-        Rectangle { x: 0; width: 4px; background: Theme.accent; }
         Text {
-            x: 4px + Theme.space-md;
+            x: Theme.space-md;
             y: 0;
             width: parent.width - self.x - Theme.space-md;
             height: parent.height;
@@ -230,16 +229,10 @@ export component Dropdown inherits Rectangle {
         font-size: Theme.font-sm;
         text: root.index >= 0 && root.index < root.model.length ? root.model[root.index] : root.placeholder;
     }
-    Text {
-        x: parent.width - 34px;
-        width: 28px;
-        y: -0.2 * Theme.font-sm;   // the glyph sits low in its line box
-        height: parent.height;
-        horizontal-alignment: center;
-        vertical-alignment: center;
-        text: Icons.glyph-expanded;
+    DownTriangle {
+        x: parent.width - self.width - Theme.space-md;
+        y: (parent.height - self.height) / 2;
         color: Theme.text-muted;
-        font-size: 2 * Theme.font-sm;
     }
     function choose(i: int) {
         if (i >= 0 && i < root.model.length) { root.index = i; root.selected(i); }

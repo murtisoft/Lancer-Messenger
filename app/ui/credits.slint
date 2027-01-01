@@ -1,6 +1,6 @@
 import { Theme } from "theme.slint";
 import { Tr } from "tr.slint";
-import { Scrollbar, SmallButton } from "controls.slint";
+import { Scrollbar, SectionTitle, SmallButton } from "controls.slint";
 
 export struct CreditItem {
     title: string,
@@ -13,13 +13,6 @@ export global CreditsData {
     in property <[CreditItem]> authors;
     in property <[CreditItem]> translators;
     callback open-licenses();
-}
-
-component CreditHeading inherits VerticalLayout {
-    in property <string> text;
-    padding-top: Theme.space-md;
-    padding-bottom: Theme.space-sm;
-    Text { text: root.text; color: Theme.text-muted; font-size: Theme.font-sm; font-weight: 700; }
 }
 
 // one person on one line: picture, name, role
@@ -62,15 +55,24 @@ export component Credits inherits Rectangle {
     Rectangle {
         y: 0;
         height: Theme.header-height;
-        HorizontalLayout {
-            padding-left: Theme.space-md;
-            padding-right: Theme.space-md;
-            spacing: Theme.space-md;
-            Text { text: Tr.t("Credits", @tr("Credits")); color: Theme.text-primary; font-size: Theme.font-md; font-weight: 700; vertical-alignment: center; horizontal-stretch: 1; }
-            VerticalLayout {
-                alignment: center;
-                SmallButton { label: Tr.t("Back", @tr("Back")); clicked => { root.back(); } }
-            }
+        // placed like the Settings title, so it does not move when the pages change
+        Text {
+            x: Theme.space-lg;
+            y: 0;
+            height: parent.height;
+            text: Tr.t("Credits", @tr("Credits"));
+            color: Theme.text-primary;
+            font-size: Theme.font-lg;
+            font-weight: 700;
+            vertical-alignment: center;
+        }
+        VerticalLayout {
+            x: parent.width - self.width - Theme.space-md;
+            y: 0;
+            width: self.preferred-width;
+            height: parent.height;
+            alignment: center;
+            SmallButton { label: Tr.t("Back", @tr("Back")); clicked => { root.back(); } }
         }
         Rectangle { y: parent.height - 1px; height: 1px; background: Theme.border; }
     }
@@ -87,9 +89,9 @@ export component Credits inherits Rectangle {
             y: Theme.snap(flick.viewport-y) - flick.viewport-y;   // whole-pixel scroll offset
             width: root.col-w;
 
-            CreditHeading { text: Tr.t("Authors", @tr("Authors")); }
+            SectionTitle { text: Tr.t("Authors", @tr("Authors")); }
             for c in CreditsData.authors: CreditRow { item: c; }
-            if CreditsData.translators.length > 0: CreditHeading { text: Tr.t("Translators", @tr("Translators")); }
+            if CreditsData.translators.length > 0: SectionTitle { text: Tr.t("Translators", @tr("Translators")); }
             for c in CreditsData.translators: CreditRow { item: c; }
             HorizontalLayout {
                 padding-top: Theme.space-md;

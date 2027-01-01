@@ -73,7 +73,6 @@ pub fn install(ui: &MainWindow) {
     icons.set_glyph_unknown(icons::status::UNKNOWN.into());
     icons.set_glyph_check(icons::symbol::CHECK.into());
     icons.set_glyph_mixed(icons::symbol::MIXED.into());
-    icons.set_glyph_close(icons::symbol::CLOSE.into());
     icons.set_glyph_send(icons::symbol::SEND.into());
     icons.set_glyph_expanded(icons::symbol::EXPANDED.into());
     icons.set_glyph_collapsed(icons::symbol::COLLAPSED.into());

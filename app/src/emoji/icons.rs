@@ -12,7 +12,7 @@ pub mod toggle {
 pub mod button {
     pub const SETTINGS: &str = "⚙️";
     pub const NUDGE: &str = "🛎";
-    pub const CALL_VOICE: &str = "📞";
+    pub const CALL_VOICE: &str = "☎️";
     pub const CALL_VIDEO: &str = "📺";
     pub const ATTACH: &str = "📄";
     pub const DRAWER: &str = "🤪";
@@ -45,7 +45,6 @@ pub mod status {
 pub mod symbol {
     pub const CHECK: &str = "✓";
     pub const MIXED: &str = "–";
-    pub const CLOSE: &str = "✕";
     pub const SEND: &str = "➤";
     pub const EXPANDED: &str = "▾";
     pub const COLLAPSED: &str = "▸";

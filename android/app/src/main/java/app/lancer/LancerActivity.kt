@@ -13,17 +13,30 @@ class LancerActivity : NativeActivity() {
 
     override fun onStart() {
         super.onStart()
-        Bridge.setVisible(this, true)
+        Bridge.visible = true
+        Bridge.refreshKeepAlive(this)
     }
 
     override fun onStop() {
         super.onStop()
-        if (!isFinishing) Bridge.setVisible(this, false)
+        Bridge.visible = false
+    }
+
+    // a notification posted before the permission was granted stays hidden until posted again
+    override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+        Bridge.refreshKeepAlive(this)
     }
 
     override fun onDestroy() {
         if (Bridge.activity === this) Bridge.activity = null
         super.onDestroy()
+    }
+
+    // Back that the native side left unhandled: Rust collects it (Bridge.takeBack). No super: it would leave the app.
+    @Deprecated("Deprecated in Java")
+    override fun onBackPressed() {
+        Bridge.backPressed = true
     }
 
     override fun onNewIntent(intent: Intent) {
